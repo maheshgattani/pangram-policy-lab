@@ -102,7 +102,7 @@ export function EvidenceDrawer({ evaluation, onClose, onOpenHelp }: EvidenceDraw
           </div>
         </div>
 
-        {!result ? (
+        {decision === "UNSCORED" || !result ? (
           <Alert variant="warning" title="Document Was Not Scored by Pangram">
             {doc.item.error ||
               "Pangram did not return a score for this document (typically because it has fewer than 50 words). We show it explicitly as Skipped so your accuracy numbers stay honest."}

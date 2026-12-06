@@ -10,9 +10,9 @@
   --color-text-primary: #0F172A;
   --color-text-secondary: #475569;
   --color-text-tertiary: #64748B;
-  --color-success: #16A34A;
-  --color-warning: #D97706;
-  --color-danger: #DC2626;
+  --color-success: #166534;
+  --color-warning: #92400E;
+  --color-danger: #B91C1C;
   --color-info: #1D4ED8;
   --focus-ring: 0 0 0 3px color-mix(in srgb, #2563EB 24%, transparent);
   --font-body: "Inter", system-ui, sans-serif;

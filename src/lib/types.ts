@@ -159,8 +159,9 @@ export interface ParetoCandidate {
   id: string;
   tier_label: "Strict Zero-FPR" | "Strictest" | "Balanced (Recommended)" | "High Recall" | "Relaxed";
   policy: PolicyConfig;
-  fpr: number;
-  fpr_upper_95: number;
+  fpr: number | null;
+  fpr_upper_95: number | null;
+  human_trials: number;
   combined_catch_rate: number;
   pure_ai_catch_rate: number;
   humanized_catch_rate: number;

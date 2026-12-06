@@ -38,7 +38,7 @@ export function Alert({
 }: AlertProps) {
   const tone = variant ?? "info";
   return (
-    <div role="status" className={clsx(alertStyles({ variant }), className)} {...props}>
+    <div role={tone === "danger" ? "alert" : "status"} className={clsx(alertStyles({ variant }), className)} {...props}>
       <span className={clsx("mt-0.5 shrink-0", ICON_TONE[tone])} aria-hidden="true">
         {tone === "success" ? (
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}>

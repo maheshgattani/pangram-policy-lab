@@ -1,6 +1,13 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import {
+  getFocusableElements,
+  isTopOverlay,
+  registerOverlay,
+  trapFocusInContainer,
+  unregisterOverlay,
+} from "./overlayStack";
 
 export interface ModalProps {
   open: boolean;
@@ -17,29 +24,56 @@ const SIZES = { sm: "max-w-sm", md: "max-w-md", lg: "max-w-2xl" } as const;
 
 export function Modal({ open, onClose, title, children, footer, size = "md", className }: ModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   const titleId = useId();
+  const overlayId = useId();
+  const [zIndex, setZIndex] = useState(2010);
 
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setZIndex(registerOverlay(overlayId));
+
+    const focusTimer = window.setTimeout(() => {
+      const card = cardRef.current;
+      if (!card || card.contains(document.activeElement)) return;
+      const focusables = getFocusableElements(card);
+      (focusables[0] ?? card).focus();
+    }, 0);
+
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (!isTopOverlay(overlayId)) return;
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCloseRef.current();
+      } else if (e.key === "Tab") {
+        trapFocusInContainer(cardRef.current, e);
+      }
     }
+
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKeyDown);
+      unregisterOverlay(overlayId);
+      if (prevActive && prevActive.isConnected) {
+        prevActive.focus();
+      }
     };
-  }, [open, onClose]);
+  }, [open, overlayId]);
 
   if (!open) return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[2000] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      style={{ zIndex }}
+      className="fixed inset-0 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
-        if (!cardRef.current?.contains(e.target as Node)) onClose();
+        if (isTopOverlay(overlayId) && !cardRef.current?.contains(e.target as Node)) {
+          onCloseRef.current();
+        }
       }}
     >
       <div
@@ -47,7 +81,12 @@ export function Modal({ open, onClose, title, children, footer, size = "md", cla
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        className={clsx("w-full overflow-hidden rounded-md border border-border bg-surface shadow-lg", SIZES[size], className)}
+        tabIndex={-1}
+        className={clsx(
+          "w-full overflow-hidden rounded-md border border-border bg-surface shadow-lg focus:outline-none",
+          SIZES[size],
+          className
+        )}
       >
         {title && (
           <div className="flex items-center justify-between border-b border-border px-6 py-4">

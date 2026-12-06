@@ -342,9 +342,8 @@ export function WhyView({ onBackToSimulator, onOpenHelp }: WhyViewProps) {
               </div>
               <p className="text-xs leading-relaxed text-text-secondary">
                 Runs 100% locally inside your browser so uploaded Bulk JSON results and confidential
-                documents never leave your machine — and can drop cleanly same-origin alongside{" "}
-                <code className="font-mono">pangram.com</code> to connect directly to{" "}
-                <code className="font-mono">POST /bulk</code>.
+                documents never leave your machine — and can be self-hosted anywhere alongside your
+                internal ATS, LMS, or editorial workflow with zero backend services.
               </p>
             </Card>
           </div>

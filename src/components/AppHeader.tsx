@@ -51,7 +51,7 @@ export function AppHeader({ route, onNavigate, onOpenHelp, dark, onToggleTheme }
         <button
           type="button"
           onClick={() => handleNav("/")}
-          className="flex min-h-[44px] items-center gap-2.5 text-left focus:outline-none"
+          className="field-focus flex min-h-[44px] items-center gap-2.5 rounded-md text-left focus:outline-none"
         >
           <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-white">
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />

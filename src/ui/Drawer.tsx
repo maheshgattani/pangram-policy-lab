@@ -1,6 +1,13 @@
-import { type ReactNode, useEffect, useId } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import {
+  getFocusableElements,
+  isTopOverlay,
+  registerOverlay,
+  trapFocusInContainer,
+  unregisterOverlay,
+} from "./overlayStack";
 
 export interface DrawerProps {
   open: boolean;
@@ -13,40 +20,71 @@ export interface DrawerProps {
 }
 
 /**
- * Slide-over detail/filter sheet with Escape + backdrop dismissal.
+ * Slide-over detail/filter sheet with stacked z-index, Escape dismissal,
+ * ref-counted scroll lock, and keyboard focus trapping/restoration.
  */
 export function Drawer({ open, onClose, title, children, footer, side = "right", className }: DrawerProps) {
+  const panelRef = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   const titleId = useId();
+  const overlayId = useId();
+  const [zIndex, setZIndex] = useState(2010);
 
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setZIndex(registerOverlay(overlayId));
+
+    const focusTimer = window.setTimeout(() => {
+      const panel = panelRef.current;
+      if (!panel || panel.contains(document.activeElement)) return;
+      const focusables = getFocusableElements(panel);
+      (focusables[0] ?? panel).focus();
+    }, 0);
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (!isTopOverlay(overlayId)) return;
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCloseRef.current();
+      } else if (e.key === "Tab") {
+        trapFocusInContainer(panelRef.current, e);
+      }
     };
+
     document.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKey);
+      unregisterOverlay(overlayId);
+      if (prevActive && prevActive.isConnected) {
+        prevActive.focus();
+      }
     };
-  }, [open, onClose]);
+  }, [open, overlayId]);
 
   if (!open) return null;
 
   return createPortal(
     <div
-      className={clsx("fixed inset-0 z-[200] flex bg-slate-950/50 backdrop-blur-sm", side === "right" ? "justify-end" : "justify-start")}
+      style={{ zIndex }}
+      className={clsx("fixed inset-0 flex bg-slate-950/50 backdrop-blur-sm", side === "right" ? "justify-end" : "justify-start")}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (isTopOverlay(overlayId) && e.target === e.currentTarget) {
+          onCloseRef.current();
+        }
       }}
     >
       <aside
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
+        tabIndex={-1}
         className={clsx(
-          "flex h-full w-full max-w-md flex-col border-border bg-surface font-body shadow-lg",
+          "flex h-full w-full max-w-md flex-col border-border bg-surface font-body shadow-lg focus:outline-none",
           side === "right" ? "border-l" : "border-r",
           className
         )}

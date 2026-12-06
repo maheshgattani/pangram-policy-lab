@@ -198,4 +198,124 @@ describe("Pangram Policy Lab (3-Step Guided Flow)", () => {
     // Step 3 progress is preserved after returning from /why
     expect(screen.getByText(/Your Recommended Policy Rules/i)).toBeTruthy();
   });
+
+  it("closes only topmost stacked drawer on Escape, preserves scroll lock, and clears stale search across dataset switches", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Use Ready Sample Batch & Continue/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate Recommended Policy/i }));
+
+    // Open triage table, enter a search query, and open EvidenceDrawer
+    fireEvent.click(screen.getByRole("button", { name: /Inspect Individual Documents/i }));
+    const searchBox = screen.getByLabelText(/Filter documents/i) as HTMLInputElement;
+    fireEvent.change(searchBox, { target: { value: "pilot-001" } });
+    expect(searchBox.value).toBe("pilot-001");
+
+    const firstRow = screen.getByRole("table", { name: /Document triage table/i }).querySelector("tbody tr")!;
+    fireEvent.click(firstRow);
+    expect(screen.getAllByRole("dialog").length).toBe(1);
+    expect(document.body.style.overflow).toBe("hidden");
+
+    // Open HelpGlossaryDrawer ON TOP of EvidenceDrawer via TermLink inside EvidenceDrawer
+    fireEvent.click(screen.getByRole("button", { name: /Explain Highlighted Passages/i }));
+    expect(screen.getAllByRole("dialog").length).toBe(2);
+
+    // Single Escape closes ONLY HelpGlossaryDrawer, keeping EvidenceDrawer open & body scroll locked
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getAllByRole("dialog").length).toBe(1);
+    expect(screen.getByRole("heading", { name: /Highlighted Passages/i })).toBeTruthy();
+    expect(document.body.style.overflow).toBe("hidden");
+
+    // Second Escape closes EvidenceDrawer and releases scroll lock
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryAllByRole("dialog").length).toBe(0);
+    expect(document.body.style.overflow).toBe("");
+
+    // Switching dataset in Step 1 clears the stale search query
+    fireEvent.click(screen.getByRole("button", { name: /Choose Data/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Fill 12-Doc Sample JSON/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Load My JSON & Continue/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate Recommended Policy/i }));
+    const refreshedSearch = screen.getByLabelText(/Filter documents/i) as HTMLInputElement;
+    expect(refreshedSearch.value).toBe("");
+  });
+
+  it("shows honest No human labels badge on AI-only batches and exposes escalate humanizer + AI-assisted sliders", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Or paste raw JSON \/ CSV/i }));
+    const words = Array.from({ length: 180 }, (_, i) => `word${i}`).join(" ");
+    const makeAiItem = (idx: number, fractionAi: number, humScore: number) => ({
+      index: idx,
+      id: `ai-${idx + 1}`,
+      task_id: `tsk_${idx}`,
+      stage: "STAGE_SUCCESS",
+      error: null,
+      result: {
+        stage: "STAGE_SUCCESS",
+        version: "4.1",
+        text: words,
+        headline: "AI",
+        prediction: "AI",
+        prediction_short: "AI",
+        fraction_ai: fractionAi,
+        fraction_ai_assisted: 0.1,
+        fraction_human: 1 - fractionAi - 0.1,
+        num_ai_segments: 2,
+        num_ai_assisted_segments: 0,
+        num_human_segments: 0,
+        windows: [
+          {
+            text: words.slice(0, 200),
+            label: "AI-Generated",
+            ai_assistance_score: 0.9,
+            confidence: "High",
+            start_index: 0,
+            end_index: 200,
+            word_count: 90,
+            token_length: 110,
+            is_humanized: humScore >= 0.5,
+            humanizer_score: humScore,
+          },
+          {
+            text: words.slice(200),
+            label: "AI-Generated",
+            ai_assistance_score: 0.85,
+            confidence: "High",
+            start_index: 200,
+            end_index: words.length,
+            word_count: 90,
+            token_length: 110,
+            is_humanized: false,
+            humanizer_score: 0.1,
+          },
+        ],
+      },
+    });
+    const aiOnlyJson = JSON.stringify({
+      bulk_id: "ai-only",
+      items: [makeAiItem(0, 0.85, 0.1), makeAiItem(1, 0.35, 0.65), makeAiItem(2, 0.2, 0.45)],
+    });
+    const aiOnlyCsv = "id,ground_truth\nai-1,pure_ai\nai-2,humanized\nai-3,pure_ai";
+
+    fireEvent.change(screen.getByLabelText(/Pangram Bulk Results JSON/i), { target: { value: aiOnlyJson } });
+    fireEvent.change(screen.getByLabelText(/Optional Known-Labels CSV/i), { target: { value: aiOnlyCsv } });
+    fireEvent.click(screen.getByRole("button", { name: /Load My JSON & Continue/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate Recommended Policy/i }));
+
+    // Should warn that no cutoff met the 22% queue cap on a 100% AI batch, and never claim 0.00% mistakes
+    expect(screen.getByText(/No cutoff satisfies both strict limits simultaneously/i)).toBeTruthy();
+    expect(screen.queryByText(/0\.00% mistakes/i)).toBeNull();
+    expect(screen.getAllByText(/No human labels/i).length).toBeGreaterThan(0);
+
+    // Open Advanced sliders and verify Escalate Humanizer + AI-Assisted sliders exist and clamp cleanly
+    fireEvent.click(screen.getByRole("button", { name: /Advanced: Tradeoff Chart/i }));
+    const revHumSlider = screen.getByLabelText(/Review: Disguised AI \(humanizer\) cutoff/i) as HTMLInputElement;
+    const escHumSlider = screen.getByLabelText(/Escalate: Disguised AI \(humanizer\) cutoff/i) as HTMLInputElement;
+    const revAssistSlider = screen.getByLabelText(/Review: AI-assisted \(copy-edit\) cutoff/i) as HTMLInputElement;
+    expect(revAssistSlider).toBeTruthy();
+    fireEvent.change(revHumSlider, { target: { value: "88" } });
+    expect(Number(escHumSlider.value)).toBeGreaterThanOrEqual(88);
+    // User can now independently lower Escalate Disguised AI back down (clamping review down with it)
+    fireEvent.change(escHumSlider, { target: { value: "60" } });
+    expect(Number(revHumSlider.value)).toBeLessThanOrEqual(60);
+  });
 });

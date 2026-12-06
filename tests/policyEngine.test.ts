@@ -305,7 +305,7 @@ describe("policy decision edge cases", () => {
 
     const tsCode = generateTypeScriptSnippet(trickyPolicy);
     expect(tsCode).toContain('"result" in input ? input.result : input');
-    expect(tsCode).toContain('input.stage !== undefined && input.stage !== "STAGE_SUCCESS"');
+    expect(tsCode).toContain('input.stage && input.stage !== "STAGE_SUCCESS"');
 
     // Execute generated TypeScript snippet on real BulkResultItem wrappers & direct PredictionResult objects
     const jsCode = ts.transpileModule(tsCode, {
@@ -332,6 +332,93 @@ describe("policy decision edge cases", () => {
         expect(actualDirect.decision).toBe(expected.decision);
         expect(actualDirect.ruleId).toBe(expected.matched_rule_id);
       }
+    }
+
+    // Verify stage: null, stage: "", and null entries in windows[] do not crash or misclassify
+    const aiSample = corpus.find((d) => d.ground_truth === "pure_ai" && d.ai_window_count >= 2)!;
+    const nullStagePayload = {
+      ...aiSample.item.result!,
+      stage: null,
+      windows: [null, ...aiSample.item.result!.windows],
+    };
+    expect(evalTs(nullStagePayload).decision).toBe(evaluateDocument(aiSample, trickyPolicy).decision);
+    expect(evalTs({ stage: null, result: { ...aiSample.item.result!, stage: "" } }).decision).toBe(
+      evaluateDocument(aiSample, trickyPolicy).decision
+    );
+    expect(evalTs(null).decision).toBe("UNSCORED");
+  });
+
+  it("preserves inline JSON cohort/ai_disclosed with 2-col CSV, deduplicates null-ID failed_items, and parses multiline CSV", () => {
+    const sampleDoc = corpus[0];
+    const inlineJson = JSON.stringify({
+      bulk_id: "inline-meta-test",
+      items: [
+        {
+          ...sampleDoc.item,
+          id: "meta-1",
+          cohort: "esl",
+          ai_disclosed: true,
+        },
+        {
+          index: 1,
+          id: null,
+          task_id: null,
+          stage: "STAGE_FAILED",
+          error: "INPUT_TOO_SHORT",
+          result: null,
+        },
+      ],
+      failed_items: [
+        {
+          index: 1,
+          id: null,
+          task_id: null,
+          stage: "STAGE_FAILED",
+          error: "INPUT_TOO_SHORT",
+        },
+      ],
+    });
+
+    // 2-column CSV with quoted multiline note column should not clobber inline cohort or ai_disclosed
+    const multilineCsv = 'id,ground_truth,notes\n"meta-1","benign_copy_edit","Line 1\nLine 2, with comma"';
+    const parsed = parsePangramBulkJson(inlineJson, multilineCsv);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      // Null-ID failed item in both items & failed_items must NOT be duplicated
+      expect(parsed.documents.length).toBe(2);
+      expect(parsed.documents[0].ground_truth).toBe("benign_copy_edit");
+      expect(parsed.documents[0].cohort).toBe("esl");
+      expect(parsed.documents[0].ai_disclosed).toBe(true);
+    }
+  });
+
+  it("reports null FPR on AI-only corpora and returns closest-to-constraints compromise when no feasible Pareto point exists", () => {
+    const aiOnly = corpus.filter((d) => d.ground_truth === "pure_ai" || d.ground_truth === "humanized");
+    const aiOnlyPareto = optimizeParetoPolicies(aiOnly, PRESET_POLICIES.publishing, {
+      max_fpr: 0,
+      max_queue_rate: 1.0,
+      min_word_count: 150,
+      protect_copy_editing: true,
+    });
+    expect(aiOnlyPareto.length).toBeGreaterThan(0);
+    for (const c of aiOnlyPareto) {
+      expect(c.fpr).toBeNull();
+      expect(c.human_trials).toBe(0);
+      expect(c.tier_label).not.toBe("Strict Zero-FPR");
+    }
+
+    // Impossible strict queue cap (10% queue on a 100% AI corpus): closest-to-constraints must come first
+    const infeasiblePareto = optimizeParetoPolicies(aiOnly, PRESET_POLICIES.publishing, {
+      max_fpr: 0,
+      max_queue_rate: 0.1,
+      min_word_count: 150,
+      protect_copy_editing: true,
+    });
+    expect(infeasiblePareto.length).toBeGreaterThan(0);
+    expect(infeasiblePareto.every((c) => !c.meets_constraints)).toBe(true);
+    // First option should have the smallest queue rate among returned options (closest to 10% cap)
+    for (let i = 1; i < infeasiblePareto.length; i++) {
+      expect(infeasiblePareto[0].queue_rate).toBeLessThanOrEqual(infeasiblePareto[i].queue_rate + 1e-9);
     }
   });
 });

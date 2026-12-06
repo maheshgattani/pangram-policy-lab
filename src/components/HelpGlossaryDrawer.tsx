@@ -107,7 +107,7 @@ export function HelpGlossaryDrawer({ open, focusedTerm, onClose }: HelpGlossaryD
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search any term (e.g., FPR, Humanizer)…"
               aria-label="Search glossary terms"
-              className="min-h-[44px] w-full rounded-md border border-border bg-background py-2 pl-9 pr-9 text-sm text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
+              className="field-focus min-h-[44px] w-full rounded-md border border-border bg-background py-2 pl-9 pr-9 text-sm text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
             />
             {query && (
               <button

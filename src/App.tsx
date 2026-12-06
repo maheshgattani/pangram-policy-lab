@@ -13,7 +13,7 @@ function readInitialRoute(): AppRoute {
   const hash = window.location.hash;
   if (hash === "#/") return "/";
   if (hash === "#/why") return "/why";
-  if (window.location.pathname === "/why") return "/why";
+  if (window.location.pathname.replace(/\/+$/, "") === "/why") return "/why";
   return "/";
 }
 

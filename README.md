@@ -16,7 +16,7 @@ Pangram Policy Lab lets teams calibrate those thresholds offline against their o
 
 - **3-Step Guided Calibration Flow**
   1. **Choose Data:** Start immediately with a deterministic 450-document synthetic fixture matching Pangram 4.1's `BulkResultsPage` schema (including native/ESL human writing, benign grammar copy-editing, pure AI, humanized AI, and short/failed items), or load your own `GET /bulk/{id}/results` JSON + optional `id,ground_truth` CSV locally in the browser.
-  2. **Set Safety Rules:** Choose domain presets (*Hiring & Recruiting*, *Publishing & Journals*, *Universities & Education*) and a safety vs. catch priority (*Zero Human Mistakes*, *Balanced*, or *Catch Maximum AI*), with optional custom overrides.
+  2. **Set Safety Rules:** Choose domain presets (*Hiring & Recruiting*, *Publishing & Journals*, *Universities & Education*) and a safety vs. catch priority (*Strictest on Human Safety*, *Recommended Balance*, or *Maximum AI Catch*), with optional custom overrides.
   3. **Get Your Policy:** Review plain-English routing lanes, exact human mistake counts + 95% Wilson CI upper bounds, Pareto-optimal tradeoff alternatives, Unicode-safe highlighted window spans, and exportable artifacts.
 - **Zero-Dependency Production Exports:** Export versioned `pangram.policy.v1` JSON plus drop-in **Python 3** (`evaluate_pangram_result`) and **TypeScript** (`evaluatePangramResult`) evaluators with inline usage examples.
 - **Human-in-the-Loop by Design:** Every exported policy sets `"auto_reject_prohibited": true` and routes flagged items strictly to `HUMAN_REVIEW` or `ESCALATE`.

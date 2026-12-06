@@ -252,6 +252,7 @@ export function SimulatorView({
     setCsvWarning(null);
     setSelectedDocId(null);
     setTriageFilter("all");
+    setSearchQuery("");
     setPage(1);
     setPreviousPolicy(null);
     setMaxUnlockedStep(1);
@@ -308,6 +309,7 @@ export function SimulatorView({
     setCsvWarning(parsed.csvWarning ?? null);
     setSelectedDocId(null);
     setTriageFilter("all");
+    setSearchQuery("");
     setPage(1);
     setPreviousPolicy(null);
     setMaxUnlockedStep(1);
@@ -486,7 +488,8 @@ export function SimulatorView({
   const hasHumanLabels = metrics.known_human_fpr.trials > 0;
   const hasAiLabels = metrics.combined_ai_catch_rate !== null;
   const lowSampleWarning = hasHumanLabels && metrics.known_human_fpr.trials < 300;
-  const fprOverBudget = hasHumanLabels && metrics.known_human_fpr.point > constraints.max_fpr;
+  const fprOverBudget = hasHumanLabels && metrics.known_human_fpr.point > constraints.max_fpr + 1e-9;
+  const noFeasiblePareto = paretoCandidates.length > 0 && !paretoCandidates.some((c) => c.meets_constraints);
 
   // Present up to 3 clean policy choices on Step 3 (no scatter-plot cognitive overload)
   const simpleChoices = useMemo(() => {
@@ -1111,11 +1114,16 @@ export function SimulatorView({
                     <Badge variant="success">ALLOW</Badge>
                   </div>
                   <p className="text-xs leading-relaxed text-text-secondary">
-                    Any document with less than{" "}
+                    Any document below{" "}
                     <strong className="text-text-primary">
                       {Math.round(policy.thresholds.review_fraction_ai * 100)}% Pure AI
-                    </strong>{" "}
-                    and no strong disguised-AI signal — or shorter than{" "}
+                    </strong>
+                    , below{" "}
+                    <strong className="text-text-primary">
+                      {Math.round(policy.thresholds.review_fraction_ai_assisted * 100)}%{" "}
+                      {policy.thresholds.protect_copy_editing ? "undisclosed " : ""}AI-assisted
+                    </strong>
+                    , and without strong disguised-AI signals — or shorter than{" "}
                     <strong className="text-text-primary">{policy.guardrails.min_word_count} words</strong>.
                   </p>
                 </div>
@@ -1250,7 +1258,7 @@ export function SimulatorView({
                 label="Sent to Human Reviewers"
                 value={formatPct(metrics.review_queue_rate, 1)}
                 delta={`${metrics.review_queue_count} / ${metrics.scored_docs} docs`}
-                deltaTone={metrics.review_queue_rate > constraints.max_queue_rate ? "warning" : "primary"}
+                deltaTone={metrics.review_queue_rate > constraints.max_queue_rate + 1e-9 ? "warning" : "primary"}
                 hint={
                   metrics.benign_copy_edit_overflag_rate !== null
                     ? `${metrics.escalate_count} escalated · Grammar-edited docs flagged: ${formatPct(metrics.benign_copy_edit_overflag_rate, 1)}`
@@ -1290,6 +1298,19 @@ export function SimulatorView({
                 Because this batch has no labeled AI ground-truth rows, your selected domain preset and
                 guardrails were applied directly. Upload an <code className="font-mono">id,ground_truth</code>{" "}
                 CSV in Step 1 to unlock automatic Pareto tradeoff search and catch-rate calibration.
+              </Alert>
+            )}
+
+            {noFeasiblePareto && (
+              <Alert
+                variant="warning"
+                title="No cutoff satisfies both strict limits simultaneously"
+              >
+                Every threshold combination on this batch exceeds either your{" "}
+                <strong className="text-text-primary">{formatPct(constraints.max_fpr, 2)}</strong> human-mistake cap
+                or your <strong className="text-text-primary">{Math.round(constraints.max_queue_rate * 100)}%</strong>{" "}
+                review-queue cap. We selected the closest compromise — compare the relaxed options below or adjust
+                your limits in Step 2.
               </Alert>
             )}
 
@@ -1341,8 +1362,18 @@ export function SimulatorView({
                           <span className="font-display text-sm font-bold text-text-primary">
                             {c.tier_label}
                           </span>
-                          <Badge variant={c.fpr === 0 ? "success" : c.meets_constraints ? "primary" : "warning"}>
-                            {formatPct(c.fpr, 2)} mistakes
+                          <Badge
+                            variant={
+                              !c.meets_constraints
+                                ? "warning"
+                                : c.fpr === null
+                                  ? "neutral"
+                                  : c.fpr === 0
+                                    ? "success"
+                                    : "primary"
+                            }
+                          >
+                            {c.fpr !== null ? `${formatPct(c.fpr, 2)} mistakes` : "No human labels"}
                           </Badge>
                         </div>
                         <div className="grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
@@ -1522,7 +1553,7 @@ export function SimulatorView({
                         }}
                         placeholder="Search document or ID…"
                         aria-label="Filter documents"
-                        className="min-h-[44px] w-full rounded-md border border-border bg-background py-2 pl-9 pr-9 text-sm text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
+                        className="field-focus min-h-[44px] w-full rounded-md border border-border bg-background py-2 pl-9 pr-9 text-sm text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
                       />
                       {searchQuery && (
                         <button
@@ -1579,7 +1610,7 @@ export function SimulatorView({
                                     setSelectedDocId(ev.doc.id);
                                   }
                                 }}
-                                className="cursor-pointer transition-colors hover:bg-background focus:bg-background focus:outline-none"
+                                className="cursor-pointer transition-colors hover:bg-background focus-visible:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                               >
                                 <td className="py-3 pr-3">
                                   <button
@@ -1604,7 +1635,7 @@ export function SimulatorView({
                                   <Badge variant="neutral">{TRUTH_SHORT[ev.doc.ground_truth]}</Badge>
                                 </td>
                                 <td className="px-2 py-3 text-right font-mono tabular-nums text-text-secondary">
-                                  {res ? (
+                                  {ev.decision !== "UNSCORED" && res ? (
                                     <span>
                                       <strong className="text-text-primary">
                                         {Math.round(res.fraction_ai * 100)}%
@@ -1795,6 +1826,28 @@ export function SimulatorView({
                           step={1}
                           value={Math.round(policy.thresholds.review_humanizer_score * 100)}
                           onChange={(v) => updateThreshold("review_humanizer_score", v / 100)}
+                          formatValue={(v) => `≥ ${v}%`}
+                        />
+                        {policy.thresholds.escalate_on_humanizer && (
+                          <Slider
+                            id="adv-esc-hum"
+                            label="Escalate: Disguised AI (humanizer) cutoff"
+                            min={45}
+                            max={95}
+                            step={1}
+                            value={Math.round(policy.thresholds.escalate_humanizer_score * 100)}
+                            onChange={(v) => updateThreshold("escalate_humanizer_score", v / 100)}
+                            formatValue={(v) => `≥ ${v}%`}
+                          />
+                        )}
+                        <Slider
+                          id="adv-rev-assist"
+                          label="Review: AI-assisted (copy-edit) cutoff"
+                          min={40}
+                          max={98}
+                          step={1}
+                          value={Math.round(policy.thresholds.review_fraction_ai_assisted * 100)}
+                          onChange={(v) => updateThreshold("review_fraction_ai_assisted", v / 100)}
                           formatValue={(v) => `≥ ${v}%`}
                         />
                         <Slider

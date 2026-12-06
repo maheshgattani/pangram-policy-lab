@@ -135,7 +135,10 @@ export function hydrateDocument(
     ground_truth: meta?.ground_truth ?? "unlabeled",
     item,
     word_count: wordCount,
-    billable_units_p4: result && item.stage === "STAGE_SUCCESS" ? billableUnitsForWords(wordCount, "pangram-4") : 0,
+    billable_units_p4:
+      result && item.stage === "STAGE_SUCCESS" && (!result.stage || result.stage === "STAGE_SUCCESS")
+        ? billableUnitsForWords(wordCount, "pangram-4")
+        : 0,
     max_humanizer_score: maxHumanizer,
     any_humanized: anyHumanized,
     ai_window_count: aiWindowCount,
@@ -153,37 +156,64 @@ function stripBom(text: string): string {
 }
 
 /**
- * RFC-4180 single-line CSV splitter handling quoted fields, embedded commas, and escaped quotes ("").
+ * RFC-4180 CSV document parser supporting quoted fields, embedded commas/newlines, and escaped quotes ("").
  */
-function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let current = "";
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
   let inQuotes = false;
+  let fieldStarted = false;
 
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (inQuotes) {
       if (ch === '"') {
-        if (line[i + 1] === '"') {
-          current += '"';
+        if (text[i + 1] === '"') {
+          field += '"';
           i += 1;
         } else {
           inQuotes = false;
         }
       } else {
-        current += ch;
+        field += ch;
       }
-    } else if (ch === '"') {
+      continue;
+    }
+
+    if (!fieldStarted && (ch === " " || ch === "\t")) {
+      continue;
+    }
+
+    if (!fieldStarted && ch === '"') {
       inQuotes = true;
+      fieldStarted = true;
     } else if (ch === ",") {
-      fields.push(current.trim());
-      current = "";
+      row.push(field.trim());
+      field = "";
+      fieldStarted = false;
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") {
+        i += 1;
+      }
+      row.push(field.trim());
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
+      field = "";
+      fieldStarted = false;
     } else {
-      current += ch;
+      field += ch;
+      fieldStarted = true;
     }
   }
-  fields.push(current.trim());
-  return fields;
+
+  row.push(field.trim());
+  if (row.some((cell) => cell.length > 0)) {
+    rows.push(row);
+  }
+  return rows;
 }
 
 /**
@@ -191,32 +221,42 @@ function parseCsvLine(line: string): string[] {
  */
 export function parseGroundTruthCsv(csvText: string): Map<string, GroundTruthMapEntry> {
   const map = new Map<string, GroundTruthMapEntry>();
-  const lines = stripBom(csvText)
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length < 2) return map;
+  const rows = parseCsvRows(stripBom(csvText));
+  if (rows.length < 2) return map;
 
-  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const headers = rows[0].map((h) => h.toLowerCase());
   const idIdx = headers.findIndex((h) => h === "id" || h === "doc_id" || h === "item_id");
   const gtIdx = headers.findIndex((h) => h === "ground_truth" || h === "expected_label" || h === "label");
   const cohortIdx = headers.findIndex((h) => h === "cohort");
   const discIdx = headers.findIndex((h) => h === "ai_disclosed");
   if (idIdx < 0 || gtIdx < 0) return map;
 
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i]);
+  for (let i = 1; i < rows.length; i++) {
+    const cols = rows[i];
     const id = cols[idIdx];
     if (!id) continue;
-    const rawCohort = cohortIdx >= 0 ? cols[cohortIdx]?.toLowerCase() : "";
-    const cohort = rawCohort === "esl" || rawCohort === "native" ? rawCohort : "general";
-    const rawDisc = discIdx >= 0 ? cols[discIdx]?.toLowerCase() : "";
-    const aiDisclosed = rawDisc === "true" || rawDisc === "1" || rawDisc === "yes";
-    map.set(id, {
+
+    const entry: GroundTruthMapEntry = {
       ground_truth: normalizeTruth(cols[gtIdx]),
-      cohort,
-      ai_disclosed: aiDisclosed,
-    });
+    };
+
+    if (cohortIdx >= 0) {
+      const rawCohort = cols[cohortIdx]?.toLowerCase() ?? "";
+      if (rawCohort === "esl" || rawCohort === "native" || rawCohort === "general") {
+        entry.cohort = rawCohort;
+      }
+    }
+
+    if (discIdx >= 0) {
+      const rawDisc = cols[discIdx]?.toLowerCase() ?? "";
+      if (rawDisc === "true" || rawDisc === "1" || rawDisc === "yes") {
+        entry.ai_disclosed = true;
+      } else if (rawDisc === "false" || rawDisc === "0" || rawDisc === "no") {
+        entry.ai_disclosed = false;
+      }
+    }
+
+    map.set(id, entry);
   }
   return map;
 }
@@ -280,6 +320,7 @@ export function parsePangramBulkJson(
   const truthMap = trimmedCsv ? parseGroundTruthCsv(trimmedCsv) : new Map<string, GroundTruthMapEntry>();
   const docs: CorpusDocument[] = [];
   const seenIds = new Set<string>();
+  const seenItemIndices = new Set<number>();
   let matchedCsvCount = 0;
 
   const allocUniqueId = (baseId: string): string => {
@@ -300,6 +341,7 @@ export function parsePangramBulkJson(
     const entry = rawItems[i];
     if (!isObject(entry)) continue;
     const idx = typeof entry.index === "number" ? entry.index : i;
+    seenItemIndices.add(idx);
     const rawId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `doc-${idx + 1}`;
     const id = allocUniqueId(rawId);
 
@@ -354,18 +396,22 @@ export function parsePangramBulkJson(
     const entry = rawFailed[i];
     if (!isObject(entry)) continue;
     const idx = typeof entry.index === "number" ? entry.index : rawItems.length + i;
-    const rawId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `failed-${idx + 1}`;
-    if (seenIds.has(rawId)) continue;
-    seenIds.add(rawId);
+    const hasExplicitId = typeof entry.id === "string" && entry.id.trim().length > 0;
+    const rawId = hasExplicitId ? (entry.id as string).trim() : `failed-${idx + 1}`;
+    // Skip failed_items entries that already appeared in `items` (matched by explicit ID or null-ID index)
+    if (hasExplicitId && seenIds.has(rawId)) continue;
+    if (!hasExplicitId && seenItemIndices.has(idx)) continue;
+    const id = allocUniqueId(rawId);
+    seenItemIndices.add(idx);
     const item: BulkResultItem = {
       index: idx,
-      id: rawId,
+      id,
       task_id: typeof entry.task_id === "string" ? entry.task_id : null,
       stage: typeof entry.stage === "string" ? entry.stage : "STAGE_FAILED",
       error: typeof entry.error === "string" ? entry.error : "Item failed during bulk processing",
       result: null,
     };
-    const csvMeta = truthMap.get(rawId);
+    const csvMeta = truthMap.get(id) ?? truthMap.get(rawId);
     if (csvMeta) matchedCsvCount += 1;
     docs.push(
       hydrateDocument(item, {

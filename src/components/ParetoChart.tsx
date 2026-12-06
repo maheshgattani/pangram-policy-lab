@@ -17,10 +17,10 @@ export function ParetoChart({
   onSelectCandidate,
 }: ParetoChartProps) {
   const width = 560;
-  const height = 220;
+  const height = 230;
   const padL = 48;
   const padR = 20;
-  const padT = 18;
+  const padT = 28;
   const padB = 34;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -94,9 +94,21 @@ export function ParetoChart({
             strokeWidth={1.5}
           />
           <text
-            x={constraintX > width - padR - 110 ? constraintX - 6 : constraintX + 5}
-            y={padT + 11}
-            textAnchor={constraintX > width - padR - 110 ? "end" : "start"}
+            x={
+              constraintX > width - padR - 60
+                ? width - padR
+                : constraintX < padL + 60
+                  ? padL
+                  : constraintX
+            }
+            y={padT - 10}
+            textAnchor={
+              constraintX > width - padR - 60
+                ? "end"
+                : constraintX < padL + 60
+                  ? "start"
+                  : "middle"
+            }
             fill="var(--color-warning)"
             fontSize={10}
             fontWeight={600}
@@ -156,15 +168,16 @@ export function ParetoChart({
               : c.fpr === 0
                 ? "var(--color-success)"
                 : "var(--color-primary)";
+            const fprLabel = c.fpr !== null ? formatPct(c.fpr, 2) : "N/A (no human labels)";
 
             return (
               <g
                 key={c.id}
                 onClick={() => onSelectCandidate(c)}
-                className="cursor-pointer focus:outline-none"
+                className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                 role="button"
                 tabIndex={0}
-                aria-label={`Select operating point ${c.tier_label}: FPR ${formatPct(c.fpr, 2)}, Catch ${formatPct(c.combined_catch_rate, 1)}`}
+                aria-label={`Select operating point ${c.tier_label}: FPR ${fprLabel}, Catch ${formatPct(c.combined_catch_rate, 1)}`}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
@@ -172,7 +185,7 @@ export function ParetoChart({
                   }
                 }}
               >
-                <title>{`${c.tier_label}: Catch ${formatPct(c.combined_catch_rate, 1)} · Queue ${formatPct(c.queue_rate, 1)} · FPR ${formatPct(c.fpr, 2)}`}</title>
+                <title>{`${c.tier_label}: Catch ${formatPct(c.combined_catch_rate, 1)} · Queue ${formatPct(c.queue_rate, 1)} · FPR ${fprLabel}`}</title>
                 {isActive && (
                   <circle
                     cx={cx}
@@ -222,8 +235,18 @@ export function ParetoChart({
                   ) : null}
                   {c.tier_label}
                 </span>
-                <Badge variant={c.meets_constraints ? (c.fpr === 0 ? "success" : "primary") : "warning"}>
-                  FPR {formatPct(c.fpr, 2)}
+                <Badge
+                  variant={
+                    !c.meets_constraints
+                      ? "warning"
+                      : c.fpr === null
+                        ? "neutral"
+                        : c.fpr === 0
+                          ? "success"
+                          : "primary"
+                  }
+                >
+                  {c.fpr !== null ? `FPR ${formatPct(c.fpr, 2)}` : "FPR —"}
                 </Badge>
               </div>
               <div className="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums">

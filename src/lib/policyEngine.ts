@@ -324,8 +324,9 @@ export function optimizeParetoPolicies(
 
   interface RawEval {
     policy: PolicyConfig;
-    fpr: number;
-    fprUpper: number;
+    fpr: number | null;
+    fprUpper: number | null;
+    humanTrials: number;
     catchRate: number;
     pureAi: number;
     humanized: number;
@@ -362,15 +363,17 @@ export function optimizeParetoPolicies(
 
         const m = evaluateCorpus(docs, policy);
         const catchRate = m.combined_ai_catch_rate ?? 0;
-        const fpr = m.known_human_fpr.point;
-        const meets =
-          fpr <= constraints.max_fpr + 1e-9 &&
-          m.review_queue_rate <= constraints.max_queue_rate + 1e-9;
+        const humanTrials = m.known_human_fpr.trials;
+        const fpr = humanTrials > 0 ? m.known_human_fpr.point : null;
+        const fprUpper = humanTrials > 0 ? m.known_human_fpr.upper : null;
+        const fprOk = fpr === null || fpr <= constraints.max_fpr + 1e-9;
+        const meets = fprOk && m.review_queue_rate <= constraints.max_queue_rate + 1e-9;
 
         all.push({
           policy,
           fpr,
-          fprUpper: m.known_human_fpr.upper,
+          fprUpper,
+          humanTrials,
           catchRate,
           pureAi: m.pure_ai_catch_rate ?? 0,
           humanized: m.humanized_catch_rate ?? 0,
@@ -382,10 +385,12 @@ export function optimizeParetoPolicies(
     }
   }
 
+  const numericFpr = (r: RawEval) => r.fpr ?? 0;
+
   // Deduplicate identical (fpr, queueRate, catchRate) points keeping lowest benign over-flag
   const dedupMap = new Map<string, RawEval>();
   for (const c of all) {
-    const key = `${(c.fpr * 1000).toFixed(1)}|${(c.queueRate * 1000).toFixed(1)}|${(c.catchRate * 1000).toFixed(1)}`;
+    const key = `${(numericFpr(c) * 1000).toFixed(1)}|${(c.queueRate * 1000).toFixed(1)}|${(c.catchRate * 1000).toFixed(1)}`;
     const existing = dedupMap.get(key);
     if (
       !existing ||
@@ -400,14 +405,17 @@ export function optimizeParetoPolicies(
 
   // Extract non-dominated Pareto frontier on (minimize FPR, minimize queueRate, maximize catchRate)
   const frontier = unique.filter((a) => {
-    return !unique.some(
-      (b) =>
+    const aFpr = numericFpr(a);
+    return !unique.some((b) => {
+      const bFpr = numericFpr(b);
+      return (
         b !== a &&
-        b.fpr <= a.fpr + 1e-9 &&
+        bFpr <= aFpr + 1e-9 &&
         b.queueRate <= a.queueRate + 1e-9 &&
         b.catchRate >= a.catchRate - 1e-9 &&
-        (b.fpr < a.fpr - 1e-9 || b.queueRate < a.queueRate - 1e-9 || b.catchRate > a.catchRate + 1e-9)
-    );
+        (bFpr < aFpr - 1e-9 || b.queueRate < a.queueRate - 1e-9 || b.catchRate > a.catchRate + 1e-9)
+      );
+    });
   });
 
   // Sort by queueRate ascending, then catchRate ascending
@@ -419,33 +427,58 @@ export function optimizeParetoPolicies(
 
   // Identify globally recommended feasible point: highest catchRate (ties broken by lowest FPR then lowest queue)
   const bestFeasible = [...feasible].sort(
-    (a, b) => b.catchRate - a.catchRate || a.fpr - b.fpr || a.queueRate - b.queueRate
+    (a, b) => b.catchRate - a.catchRate || numericFpr(a) - numericFpr(b) || a.queueRate - b.queueRate
   )[0];
 
-  const selected: RawEval[] = [];
-  if (feasible.length <= 5) {
-    selected.push(...feasible);
-  } else {
-    const indices = new Set<number>([
-      0,
-      Math.floor(feasible.length * 0.25),
-      Math.floor(feasible.length * 0.5),
-      Math.floor(feasible.length * 0.75),
-      feasible.length - 1,
-    ]);
-    if (bestFeasible) {
-      const bestIdx = feasible.indexOf(bestFeasible);
-      if (bestIdx >= 0) indices.add(bestIdx);
-    }
-    for (const idx of indices) {
-      selected.push(feasible[idx]);
-    }
-  }
+  const violationScore = (p: RawEval) => {
+    const fprOver = p.fpr !== null ? Math.max(0, p.fpr - constraints.max_fpr) : 0;
+    const queueOver = Math.max(0, p.queueRate - constraints.max_queue_rate);
+    return fprOver * 10 + queueOver;
+  };
 
-  // Include 1 frontier point just past constraints so users can see the marginal cost of relaxing caps
-  if (infeasible.length > 0) {
-    const highestCatch = [...infeasible].sort((a, b) => b.catchRate - a.catchRate)[0];
-    if (highestCatch) selected.push(highestCatch);
+  const selected: RawEval[] = [];
+  if (feasible.length > 0) {
+    if (feasible.length <= 5) {
+      selected.push(...feasible);
+    } else {
+      const indices = new Set<number>([
+        0,
+        Math.floor(feasible.length * 0.25),
+        Math.floor(feasible.length * 0.5),
+        Math.floor(feasible.length * 0.75),
+        feasible.length - 1,
+      ]);
+      if (bestFeasible) {
+        const bestIdx = feasible.indexOf(bestFeasible);
+        if (bestIdx >= 0) indices.add(bestIdx);
+      }
+      for (const idx of indices) {
+        selected.push(feasible[idx]);
+      }
+    }
+
+    // Include 1 frontier point just past constraints only if it actually improves catch rate
+    if (infeasible.length > 0 && bestFeasible) {
+      const highestCatch = [...infeasible]
+        .filter((p) => p.catchRate > bestFeasible.catchRate + 1e-9)
+        .sort((a, b) => b.catchRate - a.catchRate || violationScore(a) - violationScore(b))[0];
+      if (highestCatch) selected.push(highestCatch);
+    }
+  } else if (infeasible.length > 0) {
+    // No candidate meets all strict caps: return closest-to-constraints first plus up to 2 higher-catch options
+    const byViolation = [...infeasible].sort(
+      (a, b) => violationScore(a) - violationScore(b) || b.catchRate - a.catchRate
+    );
+    const closest = byViolation[0];
+    const picked = new Set<RawEval>([closest]);
+    if (infeasible.length > 1) {
+      picked.add(infeasible[Math.floor(infeasible.length / 2)]);
+      const highestCatch = [...infeasible].sort(
+        (a, b) => b.catchRate - a.catchRate || violationScore(a) - violationScore(b)
+      )[0];
+      if (highestCatch) picked.add(highestCatch);
+    }
+    selected.push(...picked);
   }
 
   selected.sort((a, b) => a.queueRate - b.queueRate || a.catchRate - b.catchRate);
@@ -456,7 +489,7 @@ export function optimizeParetoPolicies(
       tierLabel = "Relaxed";
     } else if (s === bestFeasible) {
       tierLabel = "Balanced (Recommended)";
-    } else if (s.fpr === 0) {
+    } else if (s.humanTrials > 0 && s.fpr === 0) {
       tierLabel = "Strict Zero-FPR";
     } else if (idx === 0) {
       tierLabel = "Strictest";
@@ -468,6 +501,7 @@ export function optimizeParetoPolicies(
       policy: s.policy,
       fpr: s.fpr,
       fpr_upper_95: s.fprUpper,
+      human_trials: s.humanTrials,
       combined_catch_rate: s.catchRate,
       pure_ai_catch_rate: s.pureAi,
       humanized_catch_rate: s.humanized,
@@ -518,15 +552,15 @@ export const POLICY = ${JSON.stringify(policy, null, 2)} as const;
 export type Decision = "ALLOW" | "HUMAN_REVIEW" | "ESCALATE" | "UNSCORED";
 
 export interface PangramPredictionPayload {
-  stage?: string;
-  text?: string;
-  fraction_ai?: number;
-  fraction_ai_assisted?: number;
-  windows?: Array<{ label?: string; is_humanized?: boolean; humanizer_score?: number }>;
+  stage?: string | null;
+  text?: string | null;
+  fraction_ai?: number | null;
+  fraction_ai_assisted?: number | null;
+  windows?: Array<{ label?: string | null; is_humanized?: boolean | null; humanizer_score?: number | null } | null> | null;
 }
 
 export interface PangramBulkItemInput {
-  stage?: string;
+  stage?: string | null;
   result: PangramPredictionPayload | null;
 }
 
@@ -534,29 +568,31 @@ export function evaluatePangramResult(
   input: PangramPredictionPayload | PangramBulkItemInput | null | undefined,
   opts?: { aiDisclosed?: boolean }
 ): { decision: Decision; ruleId: string } {
-  if (!input) {
+  if (!input || typeof input !== "object") {
     return { decision: "UNSCORED", ruleId: "bulk_item_failed" };
   }
-  if (input.stage !== undefined && input.stage !== "STAGE_SUCCESS") {
+  if (input.stage && input.stage !== "STAGE_SUCCESS") {
     return { decision: "UNSCORED", ruleId: "bulk_item_failed" };
   }
   const result = "result" in input ? input.result : input;
-  if (!result || (result.stage !== undefined && result.stage !== "STAGE_SUCCESS")) {
+  if (!result || typeof result !== "object" || (result.stage && result.stage !== "STAGE_SUCCESS")) {
     return { decision: "UNSCORED", ruleId: "bulk_item_failed" };
   }
 
-  const trimmed = (result.text ?? "").trim();
+  const trimmed = typeof result.text === "string" ? result.text.trim() : "";
   const words = trimmed ? trimmed.split(/\\s+/).length : 0;
   if (words < POLICY.guardrails.min_word_count) {
     return { decision: "ALLOW", ruleId: "guardrail_min_words" };
   }
 
-  const windows = Array.isArray(result.windows) ? result.windows : [];
+  const windows = Array.isArray(result.windows)
+    ? result.windows.filter((w): w is NonNullable<typeof w> => Boolean(w && typeof w === "object"))
+    : [];
   const anyHumanized = windows.some((w) => Boolean(w.is_humanized));
-  const maxHum = windows.reduce((m, w) => Math.max(m, w.humanizer_score ?? 0), 0);
+  const maxHum = windows.reduce((m, w) => Math.max(m, typeof w.humanizer_score === "number" && Number.isFinite(w.humanizer_score) ? w.humanizer_score : 0), 0);
   const aiWindows = windows.filter((w) => w.label === "AI-Generated").length;
-  const fractionAi = result.fraction_ai ?? 0;
-  const fractionAiAssisted = result.fraction_ai_assisted ?? 0;
+  const fractionAi = typeof result.fraction_ai === "number" && Number.isFinite(result.fraction_ai) ? result.fraction_ai : 0;
+  const fractionAiAssisted = typeof result.fraction_ai_assisted === "number" && Number.isFinite(result.fraction_ai_assisted) ? result.fraction_ai_assisted : 0;
   const t = POLICY.thresholds;
 
   if (t.escalate_on_humanizer && anyHumanized && maxHum >= t.escalate_humanizer_score) {
@@ -606,19 +642,21 @@ def evaluate_pangram_result(
     ai_disclosed: bool = False,
 ) -> Dict[str, str]:
     """Route a single Pangram v3 result or Bulk API item to ALLOW, HUMAN_REVIEW, ESCALATE, or UNSCORED."""
-    if not item or item.get("stage", "STAGE_SUCCESS") != "STAGE_SUCCESS":
+    if not isinstance(item, dict) or (item.get("stage") or "STAGE_SUCCESS") != "STAGE_SUCCESS":
         return {"decision": "UNSCORED", "rule_id": "bulk_item_failed"}
 
     result = item.get("result") if "result" in item else item
-    if not isinstance(result, dict) or result.get("stage", "STAGE_SUCCESS") != "STAGE_SUCCESS":
+    if not isinstance(result, dict) or (result.get("stage") or "STAGE_SUCCESS") != "STAGE_SUCCESS":
         return {"decision": "UNSCORED", "rule_id": "bulk_item_failed"}
 
-    text = (result.get("text") or "").strip()
+    raw_text = result.get("text")
+    text = raw_text.strip() if isinstance(raw_text, str) else ""
     words = len(text.split()) if text else 0
     if words < POLICY["guardrails"]["min_word_count"]:
         return {"decision": "ALLOW", "rule_id": "guardrail_min_words"}
 
-    windows = result.get("windows") or []
+    raw_windows = result.get("windows")
+    windows = [w for w in raw_windows if isinstance(w, dict)] if isinstance(raw_windows, list) else []
     any_humanized = any(bool(w.get("is_humanized")) for w in windows)
     max_hum = max((float(w.get("humanizer_score") or 0.0) for w in windows), default=0.0)
     ai_windows = sum(1 for w in windows if w.get("label") == "AI-Generated")
