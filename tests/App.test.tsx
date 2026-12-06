@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "../src/App";
 
 beforeAll(() => {
@@ -317,5 +317,81 @@ describe("Pangram Policy Lab (3-Step Guided Flow)", () => {
     // User can now independently lower Escalate Disguised AI back down (clamping review down with it)
     fireEvent.change(escHumSlider, { target: { value: "60" } });
     expect(Number(revHumSlider.value)).toBeLessThanOrEqual(60);
+  });
+
+  it("supports native drag-and-drop for .json and optional .csv files on Step 1 and rejects unsupported types", async () => {
+    render(<App />);
+    expect(screen.getByText(/Drag & drop \.json \(and optional \.csv labels\) here/i)).toBeTruthy();
+
+    const dropzone = screen.getByTestId("bulk-dropzone");
+
+    // Drag over shows active drop prompt
+    fireEvent.dragOver(dropzone, { dataTransfer: { dropEffect: "copy" } });
+    expect(screen.getByText(/Drop your \.json or \.csv file to load locally/i)).toBeTruthy();
+
+    // Dropping an unsupported file surfaces a clear error
+    const badFile = new File(["binary"], "report.pdf", { type: "application/pdf" });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [badFile] } });
+    await waitFor(() => {
+      expect(screen.getByText(/Please drop a Pangram Bulk Results \.json file/i)).toBeTruthy();
+    });
+
+    // Dropping valid .json + .csv files populates both and loads into Step 2
+    const words = Array.from({ length: 170 }, (_, i) => `term${i}`).join(" ");
+    const bulkPayload = JSON.stringify({
+      bulk_id: "bulk_dnd_1",
+      offset: 0,
+      limit: 10,
+      total_items: 1,
+      items: [
+        {
+          index: 0,
+          id: "dnd-1",
+          task_id: "tsk_dnd",
+          stage: "STAGE_SUCCESS",
+          error: null,
+          result: {
+            stage: "STAGE_SUCCESS",
+            version: "4.1",
+            text: words,
+            headline: "Human",
+            prediction: "Human",
+            prediction_short: "Human",
+            fraction_ai: 0.02,
+            fraction_ai_assisted: 0.03,
+            fraction_human: 0.95,
+            num_ai_segments: 0,
+            num_ai_assisted_segments: 0,
+            num_human_segments: 1,
+            windows: [
+              {
+                text: words,
+                label: "Human Written",
+                ai_assistance_score: 0.02,
+                confidence: "High",
+                start_index: 0,
+                end_index: words.length,
+                word_count: 170,
+                token_length: 170,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const jsonFile = new File([bulkPayload], "batch.json", { type: "application/json" });
+    Object.defineProperty(jsonFile, "text", { value: async () => bulkPayload });
+    const csvPayload = "id,ground_truth\ndnd-1,human";
+    const csvFile = new File([csvPayload], "labels.csv", { type: "text/csv" });
+    Object.defineProperty(csvFile, "text", { value: async () => csvPayload });
+
+    fireEvent.drop(dropzone, { dataTransfer: { files: [jsonFile, csvFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/batch\.json \+ labels\.csv/i)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Load My JSON & Continue/i }));
+    expect(screen.getByText(/Uploaded Batch \(1 docs · bulk_dnd_1\)/i)).toBeTruthy();
   });
 });

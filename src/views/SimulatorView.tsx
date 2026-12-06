@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -163,6 +163,7 @@ export function SimulatorView({
   const [csvInput, setCsvInput] = useState("");
   const [showPasteBoxes, setShowPasteBoxes] = useState(false);
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [csvWarning, setCsvWarning] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -259,19 +260,82 @@ export function SimulatorView({
     setStep(1);
   };
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const loadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const jsonFile = files.find(
+      (f) => f.name.toLowerCase().endsWith(".json") || f.type === "application/json"
+    );
+    const csvFile = files.find(
+      (f) => f.name.toLowerCase().endsWith(".csv") || f.type === "text/csv"
+    );
+
+    if (!jsonFile && !csvFile) {
+      setUploadError("Please drop a Pangram Bulk Results .json file (and optional .csv labels file).");
+      return;
+    }
+
     try {
-      const text = await file.text();
-      setJsonInput(text);
-      setLoadedFileName(file.name);
+      const loadedNames: string[] = [];
+      if (jsonFile) {
+        const text = await jsonFile.text();
+        setJsonInput(text);
+        loadedNames.push(jsonFile.name);
+      }
+      if (csvFile) {
+        const text = await csvFile.text();
+        setCsvInput(text);
+        loadedNames.push(csvFile.name);
+      }
+      setLoadedFileName((prev) => {
+        if (jsonFile && csvFile) return `${jsonFile.name} + ${csvFile.name}`;
+        if (csvFile && !jsonFile && prev && !prev.includes(csvFile.name)) return `${prev} + ${csvFile.name}`;
+        return loadedNames.join(" + ");
+      });
       setShowPasteBoxes(true);
       setUploadError(null);
     } catch {
       setUploadError("Could not read the selected file.");
-    } finally {
-      e.target.value = "";
+    }
+  };
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files) {
+      await loadFiles(e.target.files);
+    }
+    e.target.value = "";
+  };
+
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(true);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+    if (e.dataTransfer?.files?.length) {
+      await loadFiles(e.dataTransfer.files);
     }
   };
 
@@ -694,7 +758,7 @@ export function SimulatorView({
                     Upload Pangram Bulk JSON
                   </h2>
                   <p className="text-sm text-text-secondary">
-                    Already ran a batch on Pangram? Drop your{" "}
+                    Already ran a batch on Pangram? Drag &amp; drop or choose your{" "}
                     <code className="font-mono text-xs">{"GET /bulk/{id}/results"}</code> JSON file below.
                     Everything parses locally in your browser.
                   </p>
@@ -706,11 +770,23 @@ export function SimulatorView({
                   </Alert>
                 )}
 
-                <div className="space-y-3 rounded-md border border-dashed border-border bg-background p-4">
+                <div
+                  data-testid="bulk-dropzone"
+                  onDragEnter={handleDragEnter}
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  className={
+                    isDraggingFile
+                      ? "tint-primary space-y-3 rounded-md border-2 border-dashed border-primary p-4 transition-colors"
+                      : "space-y-3 rounded-md border border-dashed border-border bg-background p-4 transition-colors"
+                  }
+                >
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".json,application/json"
+                    accept=".json,.csv,application/json,text/csv"
+                    multiple
                     onChange={handleFileChange}
                     className="hidden"
                   />
@@ -737,12 +813,16 @@ export function SimulatorView({
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
                     <span>
-                      {loadedFileName ? (
+                      {isDraggingFile ? (
+                        <strong className="font-semibold text-accent-text">
+                          Drop your .json or .csv file to load locally…
+                        </strong>
+                      ) : loadedFileName ? (
                         <>
                           Ready: <code className="font-mono font-semibold text-text-primary">{loadedFileName}</code>
                         </>
                       ) : (
-                        "Accepts BulkResultsPage JSON + optional labels CSV"
+                        "Drag & drop .json (and optional .csv labels) here"
                       )}
                     </span>
                     <button
