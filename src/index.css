@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Hide WebKit's native search cancel icon so custom clear buttons never render a double X */
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* Color-mix semantic tints (safe across Light & Dark DesignKit hex tokens) */
+.tint-success {
+  background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
+  border-color: color-mix(in srgb, var(--color-success) 34%, transparent);
+}
+
+.tint-warning {
+  background-color: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  border-color: color-mix(in srgb, var(--color-warning) 38%, transparent);
+}
+
+.tint-danger {
+  background-color: color-mix(in srgb, var(--color-danger) 15%, transparent);
+  border-color: color-mix(in srgb, var(--color-danger) 36%, transparent);
+}
+
+.tint-primary {
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-primary) 32%, transparent);
+}
+
+.span-ai {
+  background-color: color-mix(in srgb, var(--color-danger) 18%, transparent);
+  border-bottom: 2px solid var(--color-danger);
+}
+
+.span-assisted {
+  background-color: color-mix(in srgb, var(--color-warning) 20%, transparent);
+  border-bottom: 2px solid var(--color-warning);
+}
+
+.span-human {
+  background-color: color-mix(in srgb, var(--color-success) 10%, transparent);
+}
+
+.span-humanized {
+  background-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  border-bottom: 2px dashed var(--color-primary);
+}
