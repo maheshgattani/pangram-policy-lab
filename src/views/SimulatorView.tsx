@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -49,7 +49,6 @@ import {
 import { formatPct } from "../lib/stats";
 import type {
   CorpusDocument,
-  DocumentEvaluation,
   OptimizationConstraints,
   ParetoCandidate,
   PolicyConfig,
@@ -165,6 +164,7 @@ export function SimulatorView({
   const [showPasteBoxes, setShowPasteBoxes] = useState(false);
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [csvWarning, setCsvWarning] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Step 2 business rules state
@@ -182,6 +182,7 @@ export function SimulatorView({
   const [policy, setPolicy] = useState<PolicyConfig>(PRESET_POLICIES.publishing);
   const [previousPolicy, setPreviousPolicy] = useState<PolicyConfig | null>(null);
   const [quickCopied, setQuickCopied] = useState(false);
+  const quickCopyTimerRef = useRef<number | null>(null);
 
   const [docsOpen, setDocsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -190,9 +191,17 @@ export function SimulatorView({
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(1);
 
-  const [selectedEval, setSelectedEval] = useState<DocumentEvaluation | null>(null);
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>("json");
+
+  useEffect(() => {
+    return () => {
+      if (quickCopyTimerRef.current !== null) {
+        window.clearTimeout(quickCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   const openExportModal = (fmt: ExportFormat) => {
     setExportFormat(fmt);
@@ -213,6 +222,18 @@ export function SimulatorView({
 
   const flippedIdSet = useMemo(() => new Set(policyDiffs.map((d) => d.doc.id)), [policyDiffs]);
 
+  const selectedEval = useMemo(
+    () => (selectedDocId ? metrics.evaluations.find((ev) => ev.doc.id === selectedDocId) ?? null : null),
+    [metrics.evaluations, selectedDocId]
+  );
+
+  const effectiveTriageFilter: TriageFilter =
+    triageFilter === "flipped" && policyDiffs.length === 0 ? "all" : triageFilter;
+
+  const markRulesEdited = () => {
+    setMaxUnlockedStep((prev) => (prev > 1 ? 1 : prev));
+  };
+
   const applyNewPolicy = (next: PolicyConfig) => {
     if (next.policy_id !== policy.policy_id || JSON.stringify(next) !== JSON.stringify(policy)) {
       setPreviousPolicy(policy);
@@ -228,6 +249,10 @@ export function SimulatorView({
       isCustom: false,
     });
     setUploadError(null);
+    setCsvWarning(null);
+    setSelectedDocId(null);
+    setTriageFilter("all");
+    setPage(1);
     setPreviousPolicy(null);
     setMaxUnlockedStep(1);
     setStep(1);
@@ -244,6 +269,8 @@ export function SimulatorView({
       setUploadError(null);
     } catch {
       setUploadError("Could not read the selected file.");
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -252,9 +279,10 @@ export function SimulatorView({
     const sampleDocs = sampleIndices.map((i) => defaultCorpus[i]).filter(Boolean);
     setJsonInput(buildSampleBulkExportJson(sampleDocs, sampleDocs.length));
     setCsvInput(
-      ["id,ground_truth,cohort", ...sampleDocs.map((d) => `${d.id},${d.ground_truth},${d.cohort}`)].join(
-        "\n"
-      )
+      [
+        "id,ground_truth,cohort,ai_disclosed",
+        ...sampleDocs.map((d) => `${d.id},${d.ground_truth},${d.cohort},${Boolean(d.ai_disclosed)}`),
+      ].join("\n")
     );
     setLoadedFileName("pangram_bulk_sample_12docs.json");
     setShowPasteBoxes(true);
@@ -277,6 +305,10 @@ export function SimulatorView({
       isCustom: true,
     });
     setUploadError(null);
+    setCsvWarning(parsed.csvWarning ?? null);
+    setSelectedDocId(null);
+    setTriageFilter("all");
+    setPage(1);
     setPreviousPolicy(null);
     setMaxUnlockedStep(1);
     setStep(1);
@@ -285,6 +317,7 @@ export function SimulatorView({
   // Step 2 handlers
   const handleSelectUseCase = (key: string) => {
     setUseCaseKey(key);
+    markRulesEdited();
     const preset = PRESET_POLICIES[key];
     if (preset) {
       setConstraints((prev) => ({
@@ -297,6 +330,7 @@ export function SimulatorView({
 
   const handleSelectPriority = (key: "strict" | "recommended" | "maximum") => {
     setPriorityKey(key);
+    markRulesEdited();
     const match = PRIORITY_MODES.find((m) => m.key === key);
     if (match) {
       setConstraints((prev) => ({
@@ -337,12 +371,24 @@ export function SimulatorView({
     value: PolicyConfig["thresholds"][K]
   ) => {
     setPreviousPolicy(policy);
-    setPolicy((prev) => ({
-      ...prev,
-      policy_id: "custom-manual-policy",
-      name: "Custom Fine-Tuned Policy",
-      thresholds: { ...prev.thresholds, [key]: value },
-    }));
+    setPolicy((prev) => {
+      const nextThresholds = { ...prev.thresholds, [key]: value };
+      if (key === "review_fraction_ai" && typeof value === "number") {
+        nextThresholds.escalate_fraction_ai = Math.max(nextThresholds.escalate_fraction_ai, value);
+      } else if (key === "escalate_fraction_ai" && typeof value === "number") {
+        nextThresholds.review_fraction_ai = Math.min(nextThresholds.review_fraction_ai, value);
+      } else if (key === "review_humanizer_score" && typeof value === "number") {
+        nextThresholds.escalate_humanizer_score = Math.max(nextThresholds.escalate_humanizer_score, value);
+      } else if (key === "escalate_humanizer_score" && typeof value === "number") {
+        nextThresholds.review_humanizer_score = Math.min(nextThresholds.review_humanizer_score, value);
+      }
+      return {
+        ...prev,
+        policy_id: "custom-manual-policy",
+        name: "Custom Fine-Tuned Policy",
+        thresholds: nextThresholds,
+      };
+    });
   };
 
   const updateGuardrail = <K extends keyof PolicyConfig["guardrails"]>(
@@ -359,30 +405,66 @@ export function SimulatorView({
   };
 
   const handleQuickCopyJson = async () => {
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(policy, null, 2));
+    const jsonStr = JSON.stringify(policy, null, 2);
+    const markCopied = () => {
       setQuickCopied(true);
-      window.setTimeout(() => setQuickCopied(false), 1800);
+      if (quickCopyTimerRef.current !== null) {
+        window.clearTimeout(quickCopyTimerRef.current);
+      }
+      quickCopyTimerRef.current = window.setTimeout(() => {
+        setQuickCopied(false);
+        quickCopyTimerRef.current = null;
+      }, 1800);
+    };
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(jsonStr);
+        markCopied();
+        return;
+      }
     } catch {
-      setExportOpen(true);
+      // Fall back below
     }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = jsonStr;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      if (ok) {
+        markCopied();
+        return;
+      }
+    } catch {
+      // Fall back to export modal
+    }
+    openExportModal("json");
   };
+
+  const isHumanizerSignal = (ev: (typeof metrics.evaluations)[number]) =>
+    ev.doc.any_humanized ||
+    ev.matched_rule_id === "review_suspected_humanizer" ||
+    ev.matched_rule_id === "escalate_humanizer_evasion";
 
   // Triage table filtering
   const filteredEvals = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return metrics.evaluations.filter((ev) => {
-      if (triageFilter === "fp") {
+      if (effectiveTriageFilter === "fp") {
         if (!(ev.doc.ground_truth === "human" && ev.flagged)) return false;
-      } else if (triageFilter === "humanizer") {
-        if (!(ev.doc.any_humanized || ev.doc.max_humanizer_score >= policy.thresholds.review_humanizer_score)) {
+      } else if (effectiveTriageFilter === "humanizer") {
+        if (!isHumanizerSignal(ev)) {
           return false;
         }
-      } else if (triageFilter === "flagged") {
+      } else if (effectiveTriageFilter === "flagged") {
         if (!ev.flagged) return false;
-      } else if (triageFilter === "flipped") {
+      } else if (effectiveTriageFilter === "flipped") {
         if (!flippedIdSet.has(ev.doc.id)) return false;
-      } else if (triageFilter === "unscored") {
+      } else if (effectiveTriageFilter === "unscored") {
         if (ev.decision !== "UNSCORED" && ev.matched_rule_id !== "guardrail_min_words") return false;
       }
 
@@ -392,19 +474,19 @@ export function SimulatorView({
       }
       return true;
     });
-  }, [metrics.evaluations, triageFilter, searchQuery, policy.thresholds.review_humanizer_score, flippedIdSet]);
+  }, [metrics.evaluations, effectiveTriageFilter, searchQuery, flippedIdSet]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEvals.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pageRows = filteredEvals.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const fpCount = metrics.known_human_fpr.successes;
-  const humanizerFlagCount = metrics.evaluations.filter(
-    (e) => e.doc.any_humanized || e.doc.max_humanizer_score >= policy.thresholds.review_humanizer_score
-  ).length;
+  const humanizerFlagCount = metrics.evaluations.filter(isHumanizerSignal).length;
   const unscoredOrBypassedCount = metrics.unscored_docs + metrics.guardrail_bypassed_docs;
-  const lowSampleWarning = metrics.has_ground_truth && metrics.known_human_fpr.trials < 300;
-  const fprOverBudget = metrics.known_human_fpr.point > constraints.max_fpr;
+  const hasHumanLabels = metrics.known_human_fpr.trials > 0;
+  const hasAiLabels = metrics.combined_ai_catch_rate !== null;
+  const lowSampleWarning = hasHumanLabels && metrics.known_human_fpr.trials < 300;
+  const fprOverBudget = hasHumanLabels && metrics.known_human_fpr.point > constraints.max_fpr;
 
   // Present up to 3 clean policy choices on Step 3 (no scatter-plot cognitive overload)
   const simpleChoices = useMemo(() => {
@@ -532,7 +614,7 @@ export function SimulatorView({
             {/* Option A: Instant Ready Sample Batch */}
             <Card className="flex flex-col justify-between gap-5">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge variant="success">Recommended · Instant</Badge>
                   <span className="text-xs">
                     <TermLink term="sample_batch" onOpenTerm={onOpenHelp}>
@@ -600,7 +682,7 @@ export function SimulatorView({
             {/* Option B: Upload Your Own Pangram Bulk JSON */}
             <Card className="flex flex-col justify-between gap-5">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge variant="neutral">Bring Your Own Data</Badge>
                   <span className="font-mono text-xs text-text-tertiary">Zero server upload</span>
                 </div>
@@ -680,7 +762,10 @@ export function SimulatorView({
                         id="step1-bulk-json"
                         rows={4}
                         value={jsonInput}
-                        onChange={(e) => setJsonInput(e.target.value)}
+                        onChange={(e) => {
+                          setJsonInput(e.target.value);
+                          if (uploadError) setUploadError(null);
+                        }}
                         placeholder='{"bulk_id": "bulk_123", "items": [...]}'
                         className="font-mono text-xs"
                       />
@@ -694,7 +779,10 @@ export function SimulatorView({
                         id="step1-truth-csv"
                         rows={2}
                         value={csvInput}
-                        onChange={(e) => setCsvInput(e.target.value)}
+                        onChange={(e) => {
+                          setCsvInput(e.target.value);
+                          if (uploadError) setUploadError(null);
+                        }}
                         placeholder={"id,ground_truth\ndoc-1,human\ndoc-2,pure_ai"}
                         className="font-mono text-xs"
                       />
@@ -736,6 +824,16 @@ export function SimulatorView({
                 Change data
               </button>
             </div>
+
+            {csvWarning && (
+              <Alert
+                variant="warning"
+                title="Ground-truth CSV notice"
+                onDismiss={() => setCsvWarning(null)}
+              >
+                {csvWarning}
+              </Alert>
+            )}
 
             {/* Q1: Pick Use Case (sets domain defaults automatically) */}
             <Card className="space-y-4">
@@ -866,8 +964,11 @@ export function SimulatorView({
                       max={40}
                       step={1}
                       value={Math.round(constraints.max_queue_rate * 100)}
-                      onChange={(v) => setConstraints((c) => ({ ...c, max_queue_rate: v / 100 }))}
-                      formatValue={(v) => `Up to ${v}% (~${Math.round((corpus.length * v) / 100)} docs)`}
+                      onChange={(v) => {
+                        markRulesEdited();
+                        setConstraints((c) => ({ ...c, max_queue_rate: v / 100 }));
+                      }}
+                      formatValue={(v) => `Up to ${v}% (~${Math.round((metrics.scored_docs * v) / 100)} docs)`}
                       minLabel="10% (Lean team)"
                       maxLabel="40% (High touch)"
                     />
@@ -880,7 +981,10 @@ export function SimulatorView({
                         max={250}
                         step={10}
                         value={constraints.min_word_count}
-                        onChange={(v) => setConstraints((c) => ({ ...c, min_word_count: v }))}
+                        onChange={(v) => {
+                          markRulesEdited();
+                          setConstraints((c) => ({ ...c, min_word_count: v }));
+                        }}
                         formatValue={(v) => `${v} words`}
                         minLabel="50w (API floor)"
                         maxLabel="250w"
@@ -897,9 +1001,10 @@ export function SimulatorView({
                     <div className="md:col-span-2">
                       <Switch
                         checked={constraints.protect_copy_editing}
-                        onChange={(checked) =>
-                          setConstraints((c) => ({ ...c, protect_copy_editing: checked }))
-                        }
+                        onChange={(checked) => {
+                          markRulesEdited();
+                          setConstraints((c) => ({ ...c, protect_copy_editing: checked }));
+                        }}
                         label="Allow light grammar & copy-editing (Grammarly / ESL)"
                         description="Prevents flagging real authors who only polished grammar or clarity."
                       />
@@ -1025,14 +1130,18 @@ export function SimulatorView({
                   <p className="text-xs leading-relaxed text-text-secondary">
                     Documents with{" "}
                     <strong className="text-text-primary">
-                      {Math.round(policy.thresholds.review_fraction_ai * 100)}%–
-                      {Math.round(policy.thresholds.escalate_fraction_ai * 100)}% Pure AI
-                    </strong>{" "}
-                    or a suspected{" "}
+                      {Math.round(policy.thresholds.review_fraction_ai * 100) ===
+                      Math.round(policy.thresholds.escalate_fraction_ai * 100)
+                        ? `≥ ${Math.round(policy.thresholds.review_fraction_ai * 100)}% Pure AI`
+                        : `${Math.round(policy.thresholds.review_fraction_ai * 100)}%–${Math.round(policy.thresholds.escalate_fraction_ai * 100)}% Pure AI`}
+                    </strong>
+                    , suspected{" "}
                     <TermLink term="humanizer" onOpenTerm={onOpenHelp}>
                       humanizer
                     </TermLink>{" "}
-                    score ≥ {Math.round(policy.thresholds.review_humanizer_score * 100)}%.
+                    ≥ {Math.round(policy.thresholds.review_humanizer_score * 100)}%, or ≥{" "}
+                    {Math.round(policy.thresholds.review_fraction_ai_assisted * 100)}%{" "}
+                    {policy.thresholds.protect_copy_editing ? "undisclosed " : ""}AI-assisted text.
                   </p>
                 </div>
 
@@ -1067,15 +1176,15 @@ export function SimulatorView({
                   </span>
                 }
                 value={
-                  metrics.has_ground_truth ? formatPct(metrics.known_human_fpr.point, 2) : "No Labels"
+                  hasHumanLabels ? formatPct(metrics.known_human_fpr.point, 2) : "No Labels"
                 }
                 delta={
-                  metrics.has_ground_truth
+                  hasHumanLabels
                     ? `Safe bound ≤ ${formatPct(metrics.known_human_fpr.upper, 2)}`
                     : "Unlabeled"
                 }
                 deltaTone={
-                  !metrics.has_ground_truth
+                  !hasHumanLabels
                     ? "neutral"
                     : fprOverBudget
                       ? "danger"
@@ -1084,17 +1193,20 @@ export function SimulatorView({
                         : "warning"
                 }
                 hint={
-                  metrics.has_ground_truth ? (
+                  hasHumanLabels ? (
                     <span>
                       {metrics.known_human_fpr.successes} of {metrics.known_human_fpr.trials} real human docs
-                      wrongly flagged (
-                      <TermLink term="wilson_ci" onOpenTerm={onOpenHelp}>
-                        why safe bound?
-                      </TermLink>
-                      )
+                      wrongly flagged{" "}
+                      <span className="whitespace-nowrap">
+                        (
+                        <TermLink term="wilson_ci" onOpenTerm={onOpenHelp}>
+                          why safe bound?
+                        </TermLink>
+                        )
+                      </span>
                     </span>
                   ) : (
-                    "Add an id,ground_truth CSV in Step 1 to measure mistakes"
+                    "Add known human rows to your id,ground_truth CSV in Step 1 to measure mistakes"
                   )
                 }
                 icon={<ShieldCheck className="h-4 w-4" />}
@@ -1111,7 +1223,9 @@ export function SimulatorView({
                 delta={
                   metrics.humanized_catch_rate !== null
                     ? `Disguised: ${formatPct(metrics.humanized_catch_rate, 0)}`
-                    : "Unlabeled"
+                    : metrics.pure_ai_catch_rate !== null
+                      ? `Pure AI: ${formatPct(metrics.pure_ai_catch_rate, 0)}`
+                      : "Unlabeled"
                 }
                 deltaTone={
                   metrics.combined_ai_catch_rate === null
@@ -1121,9 +1235,13 @@ export function SimulatorView({
                       : "warning"
                 }
                 hint={
-                  metrics.pure_ai_catch_rate !== null
-                    ? `Catches ${formatPct(metrics.pure_ai_catch_rate, 0)} of Pure AI & ${formatPct(metrics.humanized_catch_rate, 0)} of Disguised AI`
-                    : "Upload known labels to measure catch rate"
+                  hasAiLabels
+                    ? metrics.pure_ai_catch_rate !== null && metrics.humanized_catch_rate !== null
+                      ? `Catches ${formatPct(metrics.pure_ai_catch_rate, 0)} of Pure AI & ${formatPct(metrics.humanized_catch_rate, 0)} of Disguised AI`
+                      : metrics.pure_ai_catch_rate !== null
+                        ? `Catches ${formatPct(metrics.pure_ai_catch_rate, 0)} of labeled Pure AI docs`
+                        : `Catches ${formatPct(metrics.humanized_catch_rate, 0)} of labeled Disguised AI docs`
+                    : "Upload known AI labels in Step 1 to measure catch rate"
                 }
                 icon={<Sparkles className="h-4 w-4" />}
               />
@@ -1164,6 +1282,14 @@ export function SimulatorView({
               >
                 Click <strong>See Which Docs Changed</strong> to inspect the exact borderline documents that
                 moved between Pass, Review, and Escalate.
+              </Alert>
+            )}
+
+            {!hasAiLabels && (
+              <Alert variant="info" title="Using domain preset defaults (no labeled AI examples uploaded)">
+                Because this batch has no labeled AI ground-truth rows, your selected domain preset and
+                guardrails were applied directly. Upload an <code className="font-mono">id,ground_truth</code>{" "}
+                CSV in Step 1 to unlock automatic Pareto tradeoff search and catch-rate calibration.
               </Alert>
             )}
 
@@ -1360,7 +1486,7 @@ export function SimulatorView({
                           { key: "unscored", label: `Too Short / Skipped (${unscoredOrBypassedCount})` },
                         ] as Array<{ key: TriageFilter; label: string }>
                       ).map((chip) => {
-                        const active = triageFilter === chip.key;
+                        const active = effectiveTriageFilter === chip.key;
                         return (
                           <button
                             key={chip.key}
@@ -1445,13 +1571,28 @@ export function SimulatorView({
                             return (
                               <tr
                                 key={ev.doc.id}
-                                onClick={() => setSelectedEval(ev)}
-                                className="cursor-pointer transition-colors hover:bg-background"
+                                tabIndex={0}
+                                onClick={() => setSelectedDocId(ev.doc.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    setSelectedDocId(ev.doc.id);
+                                  }
+                                }}
+                                className="cursor-pointer transition-colors hover:bg-background focus:bg-background focus:outline-none"
                               >
                                 <td className="py-3 pr-3">
-                                  <div className="line-clamp-1 font-semibold text-text-primary">
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedDocId(ev.doc.id);
+                                    }}
+                                    className="line-clamp-1 text-left font-semibold text-text-primary hover:text-accent-text hover:underline"
+                                  >
                                     {ev.doc.title}
-                                  </div>
+                                  </button>
                                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-text-tertiary">
                                     <span>{ev.doc.id}</span>
                                     <span>·</span>
@@ -1548,7 +1689,7 @@ export function SimulatorView({
 
               {advancedOpen && (
                 <div className="space-y-6 border-t border-border pt-5">
-                  {metrics.has_ground_truth && (
+                  {metrics.has_ground_truth && paretoCandidates.length > 0 && (
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="font-display text-sm font-bold text-text-primary">
@@ -1581,6 +1722,9 @@ export function SimulatorView({
                               <th className="px-2 py-2 text-right">Pass</th>
                               <th className="px-2 py-2 text-right">Review</th>
                               <th className="px-2 py-2 text-right">Escalate</th>
+                              {metrics.unscored_docs > 0 && (
+                                <th className="px-2 py-2 text-right">Skipped</th>
+                              )}
                               <th className="py-2 pl-2 text-right">Total</th>
                             </tr>
                           </thead>
@@ -1593,6 +1737,9 @@ export function SimulatorView({
                                 <td className="px-2 py-2 text-right text-success">{row.allow}</td>
                                 <td className="px-2 py-2 text-right text-warning">{row.human_review}</td>
                                 <td className="px-2 py-2 text-right text-danger">{row.escalate}</td>
+                                {metrics.unscored_docs > 0 && (
+                                  <td className="px-2 py-2 text-right text-text-tertiary">{row.unscored}</td>
+                                )}
                                 <td className="py-2 pl-2 text-right font-bold text-text-primary">
                                   {row.total}
                                 </td>
@@ -1672,7 +1819,7 @@ export function SimulatorView({
 
       <EvidenceDrawer
         evaluation={selectedEval}
-        onClose={() => setSelectedEval(null)}
+        onClose={() => setSelectedDocId(null)}
         onOpenHelp={onOpenHelp}
       />
 

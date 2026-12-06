@@ -60,6 +60,10 @@ export default function App() {
     const next = !dark;
     setDark(next);
     document.documentElement.setAttribute("data-mode", next ? "dark" : "light");
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute("content", next ? "#0D1830" : "#2563EB");
+    }
   };
 
   return (
@@ -73,18 +77,19 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {route === "/why" ? (
+        {route === "/why" && (
           <WhyView
             onBackToSimulator={() => navigate("/")}
             onOpenHelp={openHelp}
           />
-        ) : (
+        )}
+        <div hidden={route === "/why"} className={route === "/why" ? "hidden" : undefined}>
           <SimulatorView
             defaultCorpus={defaultCorpus}
             onNavigateWhy={() => navigate("/why")}
             onOpenHelp={openHelp}
           />
-        )}
+        </div>
       </main>
 
       <Footer
@@ -107,8 +112,8 @@ export default function App() {
           {
             heading: "Explore",
             links: [
-              { label: "3-Step Policy Builder", href: "#/" },
-              { label: "What & Why", href: "#/why" },
+              { label: "3-Step Policy Builder", href: "/", onClick: () => navigate("/") },
+              { label: "What & Why", href: "/why", onClick: () => navigate("/why") },
             ],
           },
           {

@@ -10,7 +10,7 @@ import type {
 } from "./types";
 
 /**
- * Deterministic PRNG (Mulberry32) so the N=360 calibration fixture is 100% reproducible
+ * Deterministic PRNG (Mulberry32) so the N=450 calibration fixture is 100% reproducible
  * across browsers, tests, and screenshots.
  */
 function mulberry32(seed: number): () => number {
@@ -49,9 +49,11 @@ function buildResultFromParagraphs(
     const end = start + cpLen;
     const words = countWords(p.text);
 
-    const pAi = p.label === "AI-Generated" ? Math.max(0.72, p.aiScore) : p.label === "AI-Assisted" ? 0.14 : 0.008;
-    const pAssist = p.label === "AI-Assisted" ? Math.max(0.6, p.aiScore) : p.label === "AI-Generated" ? 0.12 : 0.022;
-    const pHuman = Math.max(0.002, Number((1 - pAi - pAssist).toFixed(4)));
+    const rawAi = p.label === "AI-Generated" ? Math.max(0.72, Math.min(0.98, p.aiScore)) : p.label === "AI-Assisted" ? 0.14 : 0.008;
+    const rawAssist = p.label === "AI-Assisted" ? Math.max(0.6, Math.min(0.84, p.aiScore)) : p.label === "AI-Generated" ? Math.min(0.12, Math.max(0.01, 1 - rawAi - 0.005)) : 0.022;
+    const pAi = Number(rawAi.toFixed(4));
+    const pAssist = Number(rawAssist.toFixed(4));
+    const pHuman = Math.max(0, Number((1 - pAi - pAssist).toFixed(4)));
     const calibrated =
       p.confidence === "High" ? 0.992 : p.confidence === "Medium" ? 0.935 : 0.812;
 
@@ -67,7 +69,7 @@ function buildResultFromParagraphs(
       is_humanized: p.isHumanized,
       humanizer_score: Number(p.humanizerScore.toFixed(3)),
       calibrated_confidence: calibrated,
-      class_probabilities: [pHuman, Number(pAssist.toFixed(4)), Number(pAi.toFixed(4))],
+      class_probabilities: [pHuman, pAssist, pAi],
     });
 
     cpCursor = end + 2; // "\n\n" = 2 Unicode code points
@@ -177,14 +179,14 @@ const TITLES_BY_TRUTH: Record<GroundTruthLabel, string[]> = {
 };
 
 /**
- * Generates an N=360 schema-exact Pangram 4.1 calibration corpus:
- * - 216 Known-Human scored docs (146 native + 70 ESL) — calibrated to Pangram 4's near-zero FPR
- *   with 3 realistic high-overlap borderline human docs so threshold tightening demonstrates real FPR tradeoffs
+ * Generates an N=450 schema-exact Pangram 4.1 calibration corpus:
+ * - 306 Known-Human scored docs (210 native + 96 ESL) — calibrated to Pangram 4's near-zero FPR
+ *   with 4 realistic high-overlap borderline human docs and 2 short notes so threshold tradeoffs are visible
  * - 40 Benign AI Copy-Edit docs (moderate fraction_ai_assisted, low fraction_ai)
  * - 50 Pure-AI docs (high fraction_ai, 2-3 AI windows)
  * - 50 Humanized AI evasion docs (mixed fraction_ai, elevated windows[].humanizer_score)
  * - 4 Partial / Failed Bulk items (<50 words or upstream error) to verify explicit Unscored accounting
- * Total = 360 docs.
+ * Total = 450 docs.
  */
 export function buildCalibrationCorpus(): CorpusDocument[] {
   const rand = mulberry32(20261206);

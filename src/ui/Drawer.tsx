@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 
@@ -16,20 +16,27 @@ export interface DrawerProps {
  * Slide-over detail/filter sheet with Escape + backdrop dismissal.
  */
 export function Drawer({ open, onClose, title, children, footer, side = "right", className }: DrawerProps) {
+  const titleId = useId();
+
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return createPortal(
     <div
-      className={clsx("fixed inset-0 z-[200] flex bg-text-primary/50 backdrop-blur-xs", side === "right" ? "justify-end" : "justify-start")}
+      className={clsx("fixed inset-0 z-[200] flex bg-slate-950/50 backdrop-blur-sm", side === "right" ? "justify-end" : "justify-start")}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -37,6 +44,7 @@ export function Drawer({ open, onClose, title, children, footer, side = "right",
       <aside
         role="dialog"
         aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
         className={clsx(
           "flex h-full w-full max-w-md flex-col border-border bg-surface font-body shadow-lg",
           side === "right" ? "border-l" : "border-r",
@@ -44,7 +52,7 @@ export function Drawer({ open, onClose, title, children, footer, side = "right",
         )}
       >
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
-          <div className="font-display text-lg font-bold text-text-primary">{title}</div>
+          <div id={titleId} className="font-display text-lg font-bold text-text-primary">{title}</div>
           <button
             type="button"
             onClick={onClose}

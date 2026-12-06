@@ -91,7 +91,7 @@ export function AppHeader({ route, onNavigate, onOpenHelp, dark, onToggleTheme }
             className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-sm font-semibold text-text-secondary transition-colors hover:bg-background hover:text-text-primary"
           >
             <BookOpen className="h-4 w-4" aria-hidden="true" />
-            Help &amp; Terms
+            Help &amp; Glossary
           </button>
         </nav>
 

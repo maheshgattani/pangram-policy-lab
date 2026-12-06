@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download } from "lucide-react";
 import { Button, Modal, SegmentedControl } from "../ui";
 import { generatePythonSnippet, generateTypeScriptSnippet } from "../lib/policyEngine";
@@ -21,12 +21,19 @@ export function ExportPolicyModal({
 }: ExportModalProps) {
   const [format, setFormat] = useState<ExportFormat>(initialFormat);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (open) {
       setFormat(initialFormat);
       setCopied(false);
     }
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, [open, initialFormat]);
 
   const output =
@@ -36,11 +43,38 @@ export function ExportPolicyModal({
         ? generatePythonSnippet(policy)
         : generateTypeScriptSnippet(policy);
 
+  const markCopied = () => {
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 1800);
+  };
+
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(output);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(output);
+        markCopied();
+        return;
+      }
+    } catch {
+      // Fall back to execCommand below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = output;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      if (ok) markCopied();
     } catch {
       setCopied(false);
     }
@@ -60,7 +94,7 @@ export function ExportPolicyModal({
     a.href = url;
     a.download = `${policy.policy_id}.${ext}`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

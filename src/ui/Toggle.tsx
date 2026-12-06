@@ -28,7 +28,7 @@ export function Switch({ checked, onChange, label, description, disabled, classN
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={clsx(
-          "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/25 disabled:cursor-not-allowed disabled:opacity-50",
+          "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none field-focus disabled:cursor-not-allowed disabled:opacity-50",
           checked ? "bg-primary" : "bg-border"
         )}
       >
@@ -68,7 +68,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
         id={resolvedId}
         type="checkbox"
         disabled={disabled}
-        className="mt-0.5 h-4 w-4 shrink-0 rounded border-border text-primary accent-primary focus:ring-2 focus:ring-primary/25"
+        className="mt-0.5 h-4 w-4 shrink-0 rounded border-border text-primary accent-primary focus:outline-none field-focus"
         {...props}
       />
       <span className="flex flex-col">

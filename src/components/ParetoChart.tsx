@@ -30,8 +30,12 @@ export function ParetoChart({
     constraints.max_queue_rate * 1.15,
     ...candidates.map((c) => c.queue_rate * 1.1)
   );
-  const minY = 0.4;
+  const lowestCatch = candidates.length
+    ? Math.min(...candidates.map((c) => c.combined_catch_rate))
+    : 0.4;
+  const minY = lowestCatch < 0.4 ? 0 : 0.4;
   const maxY = 1.0;
+  const yTicks = minY === 0 ? [0, 0.25, 0.5, 0.75, 1.0] : [0.4, 0.55, 0.7, 0.85, 1.0];
 
   const xPos = (q: number) => padL + (Math.min(maxX, Math.max(0, q)) / maxX) * plotW;
   const yPos = (r: number) => padT + (1 - (Math.min(maxY, Math.max(minY, r)) - minY) / (maxY - minY)) * plotH;
@@ -52,7 +56,7 @@ export function ParetoChart({
           aria-label="Pareto frontier of review queue load versus AI and humanized catch rate"
         >
           {/* Horizontal grid lines */}
-          {[0.4, 0.55, 0.7, 0.85, 1.0].map((tick) => {
+          {yTicks.map((tick) => {
             const y = yPos(tick);
             return (
               <g key={tick}>
@@ -62,7 +66,7 @@ export function ParetoChart({
                   x2={width - padR}
                   y2={y}
                   stroke="var(--color-border)"
-                  strokeDasharray={tick === 0.4 ? undefined : "3 3"}
+                  strokeDasharray={tick === minY ? undefined : "3 3"}
                   strokeWidth={1}
                 />
                 <text
@@ -90,8 +94,9 @@ export function ParetoChart({
             strokeWidth={1.5}
           />
           <text
-            x={Math.min(width - padR - 4, constraintX + 5)}
+            x={constraintX > width - padR - 110 ? constraintX - 6 : constraintX + 5}
             y={padT + 11}
+            textAnchor={constraintX > width - padR - 110 ? "end" : "start"}
             fill="var(--color-warning)"
             fontSize={10}
             fontWeight={600}
@@ -156,7 +161,7 @@ export function ParetoChart({
               <g
                 key={c.id}
                 onClick={() => onSelectCandidate(c)}
-                className="cursor-pointer"
+                className="cursor-pointer focus:outline-none"
                 role="button"
                 tabIndex={0}
                 aria-label={`Select operating point ${c.tier_label}: FPR ${formatPct(c.fpr, 2)}, Catch ${formatPct(c.combined_catch_rate, 1)}`}
@@ -167,6 +172,7 @@ export function ParetoChart({
                   }
                 }}
               >
+                <title>{`${c.tier_label}: Catch ${formatPct(c.combined_catch_rate, 1)} · Queue ${formatPct(c.queue_rate, 1)} · FPR ${formatPct(c.fpr, 2)}`}</title>
                 {isActive && (
                   <circle
                     cx={cx}

@@ -88,7 +88,7 @@ export const PRESET_POLICIES: Record<string, PolicyConfig> = {
 
 export function evaluateDocument(doc: CorpusDocument, policy: PolicyConfig): DocumentEvaluation {
   const res = doc.item.result;
-  if (!res || doc.item.stage !== "STAGE_SUCCESS") {
+  if (!res || doc.item.stage !== "STAGE_SUCCESS" || (res.stage && res.stage !== "STAGE_SUCCESS")) {
     return {
       doc,
       decision: "UNSCORED",
@@ -306,6 +306,18 @@ export function optimizeParetoPolicies(
   basePolicy: PolicyConfig,
   constraints: OptimizationConstraints
 ): ParetoCandidate[] {
+  // Pareto optimization requires labeled AI examples to measure recall vs. FPR/queue tradeoffs.
+  const hasLabeledAi = docs.some(
+    (d) =>
+      d.item.result &&
+      d.item.stage === "STAGE_SUCCESS" &&
+      (!d.item.result.stage || d.item.result.stage === "STAGE_SUCCESS") &&
+      (d.ground_truth === "pure_ai" || d.ground_truth === "humanized")
+  );
+  if (!hasLabeledAi) {
+    return [];
+  }
+
   const aiReviewGrid = [0.18, 0.25, 0.32, 0.4, 0.5, 0.62, 0.75];
   const humReviewGrid = [0.42, 0.5, 0.58, 0.68, 0.78];
   const assistGrid = constraints.protect_copy_editing ? [0.75, 0.85, 0.95] : [0.45, 0.6, 0.75];
@@ -405,6 +417,11 @@ export function optimizeParetoPolicies(
   const feasible = frontier.filter((p) => p.meets);
   const infeasible = frontier.filter((p) => !p.meets);
 
+  // Identify globally recommended feasible point: highest catchRate (ties broken by lowest FPR then lowest queue)
+  const bestFeasible = [...feasible].sort(
+    (a, b) => b.catchRate - a.catchRate || a.fpr - b.fpr || a.queueRate - b.queueRate
+  )[0];
+
   const selected: RawEval[] = [];
   if (feasible.length <= 5) {
     selected.push(...feasible);
@@ -416,12 +433,16 @@ export function optimizeParetoPolicies(
       Math.floor(feasible.length * 0.75),
       feasible.length - 1,
     ]);
+    if (bestFeasible) {
+      const bestIdx = feasible.indexOf(bestFeasible);
+      if (bestIdx >= 0) indices.add(bestIdx);
+    }
     for (const idx of indices) {
       selected.push(feasible[idx]);
     }
   }
 
-  // Include 1-2 frontier points just past constraints so users can see the marginal cost of relaxing caps
+  // Include 1 frontier point just past constraints so users can see the marginal cost of relaxing caps
   if (infeasible.length > 0) {
     const highestCatch = [...infeasible].sort((a, b) => b.catchRate - a.catchRate)[0];
     if (highestCatch) selected.push(highestCatch);
@@ -429,19 +450,16 @@ export function optimizeParetoPolicies(
 
   selected.sort((a, b) => a.queueRate - b.queueRate || a.catchRate - b.catchRate);
 
-  // Identify recommended: highest catchRate among feasible (ties broken by lowest FPR then lowest queue)
-  const bestFeasible = [...selected]
-    .filter((s) => s.meets)
-    .sort((a, b) => b.catchRate - a.catchRate || a.fpr - b.fpr || a.queueRate - b.queueRate)[0];
-
   return selected.map((s, idx) => {
     let tierLabel: ParetoCandidate["tier_label"] = "High Recall";
     if (!s.meets) {
       tierLabel = "Relaxed";
     } else if (s === bestFeasible) {
       tierLabel = "Balanced (Recommended)";
-    } else if (idx === 0 || s.fpr === 0) {
+    } else if (s.fpr === 0) {
       tierLabel = "Strict Zero-FPR";
+    } else if (idx === 0) {
+      tierLabel = "Strictest";
     }
 
     return {
@@ -499,38 +517,61 @@ export const POLICY = ${JSON.stringify(policy, null, 2)} as const;
 
 export type Decision = "ALLOW" | "HUMAN_REVIEW" | "ESCALATE" | "UNSCORED";
 
-export function evaluatePangramResult(result: {
-  stage: string;
-  text: string;
-  fraction_ai: number;
-  fraction_ai_assisted: number;
-  windows: Array<{ label: string; is_humanized?: boolean; humanizer_score?: number }>;
-}, opts?: { aiDisclosed?: boolean }): { decision: Decision; ruleId: string } {
-  if (!result || result.stage !== "STAGE_SUCCESS") {
+export interface PangramPredictionPayload {
+  stage?: string;
+  text?: string;
+  fraction_ai?: number;
+  fraction_ai_assisted?: number;
+  windows?: Array<{ label?: string; is_humanized?: boolean; humanizer_score?: number }>;
+}
+
+export interface PangramBulkItemInput {
+  stage?: string;
+  result: PangramPredictionPayload | null;
+}
+
+export function evaluatePangramResult(
+  input: PangramPredictionPayload | PangramBulkItemInput | null | undefined,
+  opts?: { aiDisclosed?: boolean }
+): { decision: Decision; ruleId: string } {
+  if (!input) {
     return { decision: "UNSCORED", ruleId: "bulk_item_failed" };
   }
-  const words = result.text.trim() ? result.text.trim().split(/\\s+/).length : 0;
+  if (input.stage !== undefined && input.stage !== "STAGE_SUCCESS") {
+    return { decision: "UNSCORED", ruleId: "bulk_item_failed" };
+  }
+  const result = "result" in input ? input.result : input;
+  if (!result || (result.stage !== undefined && result.stage !== "STAGE_SUCCESS")) {
+    return { decision: "UNSCORED", ruleId: "bulk_item_failed" };
+  }
+
+  const trimmed = (result.text ?? "").trim();
+  const words = trimmed ? trimmed.split(/\\s+/).length : 0;
   if (words < POLICY.guardrails.min_word_count) {
     return { decision: "ALLOW", ruleId: "guardrail_min_words" };
   }
-  const anyHumanized = result.windows.some((w) => Boolean(w.is_humanized));
-  const maxHum = result.windows.reduce((m, w) => Math.max(m, w.humanizer_score ?? 0), 0);
-  const aiWindows = result.windows.filter((w) => w.label === "AI-Generated").length;
+
+  const windows = Array.isArray(result.windows) ? result.windows : [];
+  const anyHumanized = windows.some((w) => Boolean(w.is_humanized));
+  const maxHum = windows.reduce((m, w) => Math.max(m, w.humanizer_score ?? 0), 0);
+  const aiWindows = windows.filter((w) => w.label === "AI-Generated").length;
+  const fractionAi = result.fraction_ai ?? 0;
+  const fractionAiAssisted = result.fraction_ai_assisted ?? 0;
   const t = POLICY.thresholds;
 
   if (t.escalate_on_humanizer && anyHumanized && maxHum >= t.escalate_humanizer_score) {
     return { decision: "ESCALATE", ruleId: "escalate_humanizer_evasion" };
   }
-  if (result.fraction_ai >= t.escalate_fraction_ai && aiWindows >= POLICY.guardrails.min_ai_windows_for_escalate) {
+  if (fractionAi >= t.escalate_fraction_ai && aiWindows >= POLICY.guardrails.min_ai_windows_for_escalate) {
     return { decision: "ESCALATE", ruleId: "escalate_high_pure_ai" };
   }
   if (maxHum >= t.review_humanizer_score && (anyHumanized || maxHum >= 0.65)) {
     return { decision: "HUMAN_REVIEW", ruleId: "review_suspected_humanizer" };
   }
-  if (result.fraction_ai >= t.review_fraction_ai) {
+  if (fractionAi >= t.review_fraction_ai) {
     return { decision: "HUMAN_REVIEW", ruleId: "review_moderate_ai" };
   }
-  if (!(t.protect_copy_editing && opts?.aiDisclosed) && result.fraction_ai_assisted >= t.review_fraction_ai_assisted) {
+  if (!(t.protect_copy_editing && opts?.aiDisclosed) && fractionAiAssisted >= t.review_fraction_ai_assisted) {
     return { decision: "HUMAN_REVIEW", ruleId: "review_heavy_ai_assisted" };
   }
   return { decision: "ALLOW", ruleId: "allow_below_thresholds" };
@@ -549,21 +590,27 @@ export function evaluatePangramResult(result: {
  * for teams using Pangram's Python SDK or Bulk REST API.
  */
 export function generatePythonSnippet(policy: PolicyConfig): string {
-  const pyPolicyJson = JSON.stringify(policy, null, 2);
+  const pyPolicyJson = JSON.stringify(policy, null, 2)
+    .replace(/\\/g, "\\\\")
+    .replace(/"""/g, '\\"\\"\\"');
   return `# Zero-dependency Pangram 4.1 policy evaluator (${policy.schema_version})
 # Generated by Pangram Policy Lab
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-POLICY: Dict[str, Any] = json.loads(r"""${pyPolicyJson}""")
+POLICY: Dict[str, Any] = json.loads("""${pyPolicyJson}""")
 
 
 def evaluate_pangram_result(
-    result: Dict[str, Any],
+    item: Optional[Dict[str, Any]],
     ai_disclosed: bool = False,
 ) -> Dict[str, str]:
-    """Route a single Pangram v3 or Bulk API item to ALLOW, HUMAN_REVIEW, ESCALATE, or UNSCORED."""
-    if not result or result.get("stage", "STAGE_SUCCESS") != "STAGE_SUCCESS":
+    """Route a single Pangram v3 result or Bulk API item to ALLOW, HUMAN_REVIEW, ESCALATE, or UNSCORED."""
+    if not item or item.get("stage", "STAGE_SUCCESS") != "STAGE_SUCCESS":
+        return {"decision": "UNSCORED", "rule_id": "bulk_item_failed"}
+
+    result = item.get("result") if "result" in item else item
+    if not isinstance(result, dict) or result.get("stage", "STAGE_SUCCESS") != "STAGE_SUCCESS":
         return {"decision": "UNSCORED", "rule_id": "bulk_item_failed"}
 
     text = (result.get("text") or "").strip()

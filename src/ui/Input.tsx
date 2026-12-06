@@ -9,7 +9,7 @@ import {
 import clsx from "clsx";
 
 const baseFieldClass =
-  "w-full rounded-sm border bg-surface px-3.5 font-body text-sm text-text-primary transition-colors placeholder:text-text-tertiary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50";
+  "w-full rounded-sm border bg-surface px-3.5 font-body text-sm text-text-primary transition-colors placeholder:text-text-tertiary focus:border-primary focus:outline-none field-focus disabled:cursor-not-allowed disabled:opacity-50";
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   invalid?: boolean;
@@ -26,7 +26,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       className={clsx(
         baseFieldClass,
         "h-10 py-2",
-        invalid ? "border-danger focus:border-danger focus:ring-danger/20" : "border-border",
+        invalid ? "border-danger focus:border-danger field-focus-danger" : "border-border",
         className
       )}
       {...props}
@@ -50,7 +50,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
       className={clsx(
         baseFieldClass,
         "py-2.5 leading-normal",
-        invalid ? "border-danger focus:border-danger focus:ring-danger/20" : "border-border",
+        invalid ? "border-danger focus:border-danger field-focus-danger" : "border-border",
         className
       )}
       {...props}
@@ -73,7 +73,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
       className={clsx(
         baseFieldClass,
         "h-10 py-2 pr-8",
-        invalid ? "border-danger focus:border-danger focus:ring-danger/20" : "border-border",
+        invalid ? "border-danger focus:border-danger field-focus-danger" : "border-border",
         className
       )}
       {...props}

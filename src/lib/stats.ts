@@ -30,7 +30,8 @@ export function computeCostBreakdown(
   let billableUnits = 0;
 
   for (const doc of docs) {
-    if (doc.item.result && doc.item.stage === "STAGE_SUCCESS") {
+    const res = doc.item.result;
+    if (res && doc.item.stage === "STAGE_SUCCESS" && (!res.stage || res.stage === "STAGE_SUCCESS")) {
       scoredDocs += 1;
       totalWords += doc.word_count;
       billableUnits += billableUnitsForWords(doc.word_count, model);
@@ -61,7 +62,8 @@ export function wilsonInterval95(successes: number, trials: number): WilsonInter
   if (trials <= 0) {
     return { point: 0, lower: 0, upper: 1, successes: 0, trials: 0 };
   }
-  const p = successes / trials;
+  const safeSuccesses = Math.max(0, Math.min(trials, successes));
+  const p = safeSuccesses / trials;
   const z2 = Z_95 * Z_95;
   const denom = 1 + z2 / trials;
   const center = (p + z2 / (2 * trials)) / denom;
@@ -71,7 +73,7 @@ export function wilsonInterval95(successes: number, trials: number): WilsonInter
     point: p,
     lower: Math.max(0, center - margin),
     upper: Math.min(1, center + margin),
-    successes,
+    successes: safeSuccesses,
     trials,
   };
 }

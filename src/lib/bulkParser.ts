@@ -148,18 +148,56 @@ export interface GroundTruthMapEntry {
   ai_disclosed?: boolean;
 }
 
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/**
+ * RFC-4180 single-line CSV splitter handling quoted fields, embedded commas, and escaped quotes ("").
+ */
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      fields.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
 /**
  * Parses an optional CSV mapping `id,ground_truth[,cohort,ai_disclosed]`.
  */
 export function parseGroundTruthCsv(csvText: string): Map<string, GroundTruthMapEntry> {
   const map = new Map<string, GroundTruthMapEntry>();
-  const lines = csvText
+  const lines = stripBom(csvText)
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   if (lines.length < 2) return map;
 
-  const headers = lines[0].split(",").map((h) => h.trim().toLowerCase());
+  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
   const idIdx = headers.findIndex((h) => h === "id" || h === "doc_id" || h === "item_id");
   const gtIdx = headers.findIndex((h) => h === "ground_truth" || h === "expected_label" || h === "label");
   const cohortIdx = headers.findIndex((h) => h === "cohort");
@@ -167,12 +205,13 @@ export function parseGroundTruthCsv(csvText: string): Map<string, GroundTruthMap
   if (idIdx < 0 || gtIdx < 0) return map;
 
   for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+    const cols = parseCsvLine(lines[i]);
     const id = cols[idIdx];
     if (!id) continue;
     const rawCohort = cohortIdx >= 0 ? cols[cohortIdx]?.toLowerCase() : "";
     const cohort = rawCohort === "esl" || rawCohort === "native" ? rawCohort : "general";
-    const aiDisclosed = discIdx >= 0 ? cols[discIdx]?.toLowerCase() === "true" : false;
+    const rawDisc = discIdx >= 0 ? cols[discIdx]?.toLowerCase() : "";
+    const aiDisclosed = rawDisc === "true" || rawDisc === "1" || rawDisc === "yes";
     map.set(id, {
       ground_truth: normalizeTruth(cols[gtIdx]),
       cohort,
@@ -186,6 +225,7 @@ export interface BulkParseOutcome {
   ok: true;
   bulkId: string;
   documents: CorpusDocument[];
+  csvWarning?: string;
 }
 
 export interface BulkParseFailure {
@@ -194,8 +234,8 @@ export interface BulkParseFailure {
 }
 
 /**
- * Strictly parses a Pangram `GET /bulk/{id}/results` payload (BulkResultsPage or BulkResultItem[])
- * into hydrated CorpusDocuments. Never silently swallows malformed payloads.
+ * Strictly parses a Pangram `GET /bulk/{id}/results` payload (BulkResultsPage, BulkResultItem[],
+ * or direct PredictionResult records) into hydrated CorpusDocuments. Never silently swallows malformed payloads.
  */
 export function parsePangramBulkJson(
   jsonText: string,
@@ -203,7 +243,7 @@ export function parsePangramBulkJson(
 ): BulkParseOutcome | BulkParseFailure {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(jsonText);
+    parsed = JSON.parse(stripBom(jsonText));
   } catch (err) {
     return {
       ok: false,
@@ -225,6 +265,9 @@ export function parsePangramBulkJson(
     if (Array.isArray(parsed.failed_items)) {
       rawFailed = parsed.failed_items;
     }
+  } else if (isObject(parsed) && typeof parsed.text === "string" && typeof parsed.fraction_ai === "number") {
+    rawItems = [parsed];
+    bulkId = "single-result";
   } else {
     return {
       ok: false,
@@ -233,18 +276,49 @@ export function parsePangramBulkJson(
     };
   }
 
-  const truthMap = truthCsvText ? parseGroundTruthCsv(truthCsvText) : new Map<string, GroundTruthMapEntry>();
+  const trimmedCsv = truthCsvText?.trim() ?? "";
+  const truthMap = trimmedCsv ? parseGroundTruthCsv(trimmedCsv) : new Map<string, GroundTruthMapEntry>();
   const docs: CorpusDocument[] = [];
   const seenIds = new Set<string>();
+  let matchedCsvCount = 0;
+
+  const allocUniqueId = (baseId: string): string => {
+    if (!seenIds.has(baseId)) {
+      seenIds.add(baseId);
+      return baseId;
+    }
+    let suffix = 2;
+    while (seenIds.has(`${baseId}#${suffix}`)) {
+      suffix += 1;
+    }
+    const unique = `${baseId}#${suffix}`;
+    seenIds.add(unique);
+    return unique;
+  };
 
   for (let i = 0; i < rawItems.length; i++) {
     const entry = rawItems[i];
     if (!isObject(entry)) continue;
     const idx = typeof entry.index === "number" ? entry.index : i;
-    const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `doc-${idx + 1}`;
-    const result = entry.result ? parsePredictionResult(entry.result) : null;
-    const stage =
+    const rawId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `doc-${idx + 1}`;
+    const id = allocUniqueId(rawId);
+
+    const hasDirectPrediction =
+      entry.result === undefined &&
+      typeof entry.text === "string" &&
+      typeof entry.fraction_ai === "number";
+
+    const result = entry.result
+      ? parsePredictionResult(entry.result)
+      : hasDirectPrediction
+        ? parsePredictionResult(entry)
+        : null;
+
+    let stage =
       typeof entry.stage === "string" ? entry.stage : result ? result.stage : "STAGE_FAILED";
+    if (result && result.stage && result.stage !== "STAGE_SUCCESS") {
+      stage = result.stage;
+    }
     const error = typeof entry.error === "string" ? entry.error : null;
 
     const item: BulkResultItem = {
@@ -257,17 +331,21 @@ export function parsePangramBulkJson(
     };
 
     const inlineTruth = typeof entry.ground_truth === "string" ? normalizeTruth(entry.ground_truth) : undefined;
-    const csvMeta = truthMap.get(id);
+    const inlineCohort =
+      entry.cohort === "esl" || entry.cohort === "native" ? entry.cohort : "general";
+    const inlineDisclosed = typeof entry.ai_disclosed === "boolean" ? entry.ai_disclosed : false;
+
+    const csvMeta = truthMap.get(id) ?? truthMap.get(rawId);
+    if (csvMeta) matchedCsvCount += 1;
     const groundTruth = csvMeta?.ground_truth ?? inlineTruth ?? "unlabeled";
     const title = typeof entry.title === "string" ? entry.title : undefined;
 
-    seenIds.add(id);
     docs.push(
       hydrateDocument(item, {
         title,
         ground_truth: groundTruth,
-        cohort: csvMeta?.cohort ?? "general",
-        ai_disclosed: csvMeta?.ai_disclosed ?? false,
+        cohort: csvMeta?.cohort ?? inlineCohort,
+        ai_disclosed: csvMeta?.ai_disclosed ?? inlineDisclosed,
       })
     );
   }
@@ -276,21 +354,24 @@ export function parsePangramBulkJson(
     const entry = rawFailed[i];
     if (!isObject(entry)) continue;
     const idx = typeof entry.index === "number" ? entry.index : rawItems.length + i;
-    const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `failed-${idx + 1}`;
-    if (seenIds.has(id)) continue;
+    const rawId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `failed-${idx + 1}`;
+    if (seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
     const item: BulkResultItem = {
       index: idx,
-      id,
+      id: rawId,
       task_id: typeof entry.task_id === "string" ? entry.task_id : null,
       stage: typeof entry.stage === "string" ? entry.stage : "STAGE_FAILED",
       error: typeof entry.error === "string" ? entry.error : "Item failed during bulk processing",
       result: null,
     };
-    const csvMeta = truthMap.get(id);
+    const csvMeta = truthMap.get(rawId);
+    if (csvMeta) matchedCsvCount += 1;
     docs.push(
       hydrateDocument(item, {
         ground_truth: csvMeta?.ground_truth ?? "unlabeled",
         cohort: csvMeta?.cohort ?? "general",
+        ai_disclosed: csvMeta?.ai_disclosed ?? false,
       })
     );
   }
@@ -302,7 +383,16 @@ export function parsePangramBulkJson(
     };
   }
 
-  return { ok: true, bulkId, documents: docs };
+  let csvWarning: string | undefined;
+  if (trimmedCsv) {
+    if (truthMap.size === 0) {
+      csvWarning = "Ground-truth CSV was skipped: expected a header row containing 'id' and 'ground_truth' columns.";
+    } else if (matchedCsvCount === 0) {
+      csvWarning = `Ground-truth CSV had ${truthMap.size} row${truthMap.size === 1 ? "" : "s"}, but none of its IDs matched the uploaded JSON.`;
+    }
+  }
+
+  return { ok: true, bulkId, documents: docs, csvWarning };
 }
 
 /**

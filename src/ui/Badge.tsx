@@ -6,15 +6,15 @@ import clsx from "clsx";
 // `Chip` were all doing the same job — a small status/count/category label.
 // rounded-full (radius.full), never radius.md — a badge is a pill, not a
 // small card.
-const badge = cva("inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-body text-xs font-semibold", {
+const badge = cva("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 font-body text-xs font-semibold", {
   variants: {
     variant: {
       neutral: "bg-background text-text-secondary",
       primary: "bg-primary-light text-accent-text",
-      success: "bg-success/10 text-success",
-      warning: "bg-warning/10 text-warning",
-      danger: "bg-danger/10 text-danger",
-      info: "bg-primary-light/70 text-accent-text",
+      success: "badge-success text-success",
+      warning: "badge-warning text-warning",
+      danger: "badge-danger text-danger",
+      info: "badge-info text-accent-text",
     },
   },
   defaultVariants: { variant: "neutral" },

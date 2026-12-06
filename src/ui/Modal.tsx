@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 
@@ -15,28 +15,29 @@ export interface ModalProps {
 
 const SIZES = { sm: "max-w-sm", md: "max-w-md", lg: "max-w-2xl" } as const;
 
-// Portal + dim/blur overlay + centered rounded card + close button — the
-// same shape every app built independently (a hand-rolled CSS overlay, a
-// Tailwind `fixed inset-0` div, and a UI-library Dialog all converge on
-// this). Esc-to-close and overlay-click-to-close are both wired here so no
-// consuming app has to re-derive them.
 export function Modal({ open, onClose, title, children, footer, size = "md", className }: ModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
 
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
     }
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[2000] flex items-center justify-center bg-text-primary/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[2000] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (!cardRef.current?.contains(e.target as Node)) onClose();
       }}
@@ -45,11 +46,12 @@ export function Modal({ open, onClose, title, children, footer, size = "md", cla
         ref={cardRef}
         role="dialog"
         aria-modal="true"
-        className={clsx("w-full overflow-hidden rounded-md bg-surface shadow-lg", SIZES[size], className)}
+        aria-labelledby={title ? titleId : undefined}
+        className={clsx("w-full overflow-hidden rounded-md border border-border bg-surface shadow-lg", SIZES[size], className)}
       >
         {title && (
           <div className="flex items-center justify-between border-b border-border px-6 py-4">
-            <div className="font-display text-lg font-bold text-text-primary">{title}</div>
+            <div id={titleId} className="font-display text-lg font-bold text-text-primary">{title}</div>
             <button
               type="button"
               aria-label="Close"

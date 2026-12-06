@@ -157,7 +157,7 @@ export interface OptimizationConstraints {
 
 export interface ParetoCandidate {
   id: string;
-  tier_label: "Strict Zero-FPR" | "Balanced (Recommended)" | "High Recall" | "Relaxed";
+  tier_label: "Strict Zero-FPR" | "Strictest" | "Balanced (Recommended)" | "High Recall" | "Relaxed";
   policy: PolicyConfig;
   fpr: number;
   fpr_upper_95: number;

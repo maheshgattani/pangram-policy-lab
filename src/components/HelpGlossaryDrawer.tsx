@@ -31,16 +31,16 @@ export function HelpGlossaryDrawer({ open, focusedTerm, onClose }: HelpGlossaryD
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    if (open && focusedTerm) {
-      setQuery("");
-      // Scroll focused term into view cleanly after render
-      window.setTimeout(() => {
-        const el = document.getElementById(`glossary-${focusedTerm}`);
-        if (el && typeof el.scrollIntoView === "function") {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
-      }, 60);
-    }
+    if (!open || !focusedTerm) return;
+    setQuery("");
+    // Scroll focused term into view cleanly after render
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`glossary-${focusedTerm}`);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
   }, [open, focusedTerm]);
 
   const q = query.trim().toLowerCase();

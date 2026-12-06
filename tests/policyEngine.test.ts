@@ -1,3 +1,4 @@
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { buildSampleBulkExportJson, parseGroundTruthCsv, parsePangramBulkJson } from "../src/lib/bulkParser";
 import { buildCalibrationCorpus } from "../src/lib/fixtureCorpus";
@@ -216,6 +217,121 @@ describe("policy decision edge cases", () => {
       const m = evaluateCorpus(corpus, preset);
       expect(m.scored_docs).toBe(446);
       expect(m.allow_count + m.review_queue_count).toBe(446);
+    }
+  });
+
+  it("handles BOM, quoted CSVs, duplicate IDs, direct PredictionResult payloads, and CSV warnings", () => {
+    const sampleDoc = corpus[0];
+    const bomCsv = '\uFEFF"id","ground_truth","cohort","ai_disclosed"\n"pilot-001","human","native","yes"';
+    const parsedMap = parseGroundTruthCsv(bomCsv);
+    expect(parsedMap.get("pilot-001")).toEqual({
+      ground_truth: "human",
+      cohort: "native",
+      ai_disclosed: true,
+    });
+
+    // Duplicate IDs + UTF-8 BOM JSON + CSV mismatch warning
+    const dupJson = `\uFEFF${JSON.stringify({
+      bulk_id: "dup-test",
+      items: [sampleDoc.item, { ...sampleDoc.item, index: 1 }],
+    })}`;
+    const parsedDup = parsePangramBulkJson(dupJson, "id,ground_truth\nnonexistent-id,human");
+    expect(parsedDup.ok).toBe(true);
+    if (parsedDup.ok) {
+      expect(parsedDup.documents.length).toBe(2);
+      expect(new Set(parsedDup.documents.map((d) => d.id)).size).toBe(2);
+      expect(parsedDup.csvWarning).toMatch(/none of its IDs matched/i);
+    }
+
+    // Direct single PredictionResult object without BulkResultItem wrapper
+    const directSingle = parsePangramBulkJson(JSON.stringify(sampleDoc.item.result));
+    expect(directSingle.ok).toBe(true);
+    if (directSingle.ok) {
+      expect(directSingle.documents.length).toBe(1);
+      expect(directSingle.documents[0].word_count).toBeGreaterThan(100);
+    }
+  });
+
+  it("returns empty Pareto frontier on unlabeled corpora and never mislabels non-zero FPR as Strict Zero-FPR", () => {
+    const unlabeled = corpus.slice(0, 20).map((d) => ({ ...d, ground_truth: "unlabeled" as const }));
+    const emptyPareto = optimizeParetoPolicies(unlabeled, PRESET_POLICIES.publishing, {
+      max_fpr: 0,
+      max_queue_rate: 0.25,
+      min_word_count: 150,
+      protect_copy_editing: true,
+    });
+    expect(emptyPareto).toEqual([]);
+
+    const labeledPareto = optimizeParetoPolicies(corpus, PRESET_POLICIES.publishing, {
+      max_fpr: 0.02,
+      max_queue_rate: 0.35,
+      min_word_count: 120,
+      protect_copy_editing: true,
+    });
+    for (const c of labeledPareto) {
+      if (c.tier_label === "Strict Zero-FPR") {
+        expect(c.fpr).toBe(0);
+      }
+    }
+  });
+
+  it("clamps invalid wilsonInterval95 bounds and keeps fixture class_probabilities normalized", () => {
+    const clampedHigh = wilsonInterval95(500, 100);
+    expect(Number.isFinite(clampedHigh.upper)).toBe(true);
+    expect(clampedHigh.point).toBe(1);
+
+    const clampedLow = wilsonInterval95(-5, 100);
+    expect(Number.isFinite(clampedLow.lower)).toBe(true);
+    expect(clampedLow.point).toBe(0);
+
+    for (const doc of corpus) {
+      for (const win of doc.item.result?.windows ?? []) {
+        if (win.class_probabilities) {
+          const sum = win.class_probabilities[0] + win.class_probabilities[1] + win.class_probabilities[2];
+          expect(sum).toBeCloseTo(1, 2);
+        }
+      }
+    }
+  });
+
+  it("generates Python and TS evaluators that unwrap BulkResultItem wrappers and handle special characters", () => {
+    const trickyPolicy = {
+      ...PRESET_POLICIES.publishing,
+      name: 'Custom """Quoted""" \\ Path Policy',
+    };
+    const pyCode = generatePythonSnippet(trickyPolicy);
+    expect(pyCode).toContain('result = item.get("result") if "result" in item else item');
+    expect(pyCode).not.toContain('r"""');
+
+    const tsCode = generateTypeScriptSnippet(trickyPolicy);
+    expect(tsCode).toContain('"result" in input ? input.result : input');
+    expect(tsCode).toContain('input.stage !== undefined && input.stage !== "STAGE_SUCCESS"');
+
+    // Execute generated TypeScript snippet on real BulkResultItem wrappers & direct PredictionResult objects
+    const jsCode = ts.transpileModule(tsCode, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    }).outputText;
+    const modExports: Record<string, unknown> = {};
+    const runModule = new Function("exports", jsCode);
+    runModule(modExports);
+    const evalTs = modExports.evaluatePangramResult as (
+      input: unknown,
+      opts?: { aiDisclosed?: boolean }
+    ) => { decision: string; ruleId: string };
+
+    // Verify 100% parity with evaluateDocument across all 450 corpus docs (as BulkResultItem)
+    for (const doc of corpus) {
+      const expected = evaluateDocument(doc, trickyPolicy);
+      const actualBulk = evalTs(doc.item, { aiDisclosed: doc.ai_disclosed });
+      expect(actualBulk.decision).toBe(expected.decision);
+      expect(actualBulk.ruleId).toBe(expected.matched_rule_id);
+      if (doc.item.result && doc.item.stage === "STAGE_SUCCESS") {
+        // Also verify direct v3 PredictionResult without stage field
+        const { stage: _s, ...v3Payload } = doc.item.result;
+        const actualDirect = evalTs(v3Payload, { aiDisclosed: doc.ai_disclosed });
+        expect(actualDirect.decision).toBe(expected.decision);
+        expect(actualDirect.ruleId).toBe(expected.matched_rule_id);
+      }
     }
   });
 });

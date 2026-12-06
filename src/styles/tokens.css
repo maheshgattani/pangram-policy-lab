@@ -9,7 +9,7 @@
   --color-border: #E2E8F0;
   --color-text-primary: #0F172A;
   --color-text-secondary: #475569;
-  --color-text-tertiary: #94A3B8;
+  --color-text-tertiary: #64748B;
   --color-success: #16A34A;
   --color-warning: #D97706;
   --color-danger: #DC2626;
@@ -104,5 +104,8 @@
   --color-text-primary: #F8FAFC;
   --color-text-secondary: #CBD5E1;
   --color-text-tertiary: #94A3B8;
+  --color-success: #4ADE80;
+  --color-warning: #FBBF24;
+  --color-danger: #F87171;
   --color-info: #81A5F3;
 }

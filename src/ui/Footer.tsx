@@ -6,6 +6,7 @@ export interface FooterLink {
   label: string;
   href: string;
   external?: boolean;
+  onClick?: () => void;
 }
 
 export interface FooterColumn {
@@ -58,6 +59,14 @@ export function Footer({
                         href={link.href}
                         target={ext ? "_blank" : undefined}
                         rel={ext ? "noopener noreferrer" : undefined}
+                        onClick={
+                          link.onClick
+                            ? (e) => {
+                                e.preventDefault();
+                                link.onClick?.();
+                              }
+                            : undefined
+                        }
                         className="font-body text-sm text-text-secondary transition-colors hover:text-accent-text"
                       >
                         {link.label}

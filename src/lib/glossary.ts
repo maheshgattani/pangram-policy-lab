@@ -119,7 +119,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     aka: "Deployable Rules Config",
     short: "A structured rules file your engineering team drops straight into production.",
     plainEnglish:
-      "Instead of hardcoding guesswork cutoffs, this app exports a versioned JSON rule file (pangram.policy.v1) plus a tiny TypeScript function that deterministically routes every scored document to Pass, Human Review, or Escalate.",
+      "Instead of hardcoding guesswork cutoffs, this app exports a versioned JSON rule file (pangram.policy.v1) plus zero-dependency Python and TypeScript evaluators that deterministically route every scored document to Pass, Human Review, or Escalate.",
     example:
       "Legal signs off on the numbers in Step 3, and Engineering commits the exported policy.json file.",
   },

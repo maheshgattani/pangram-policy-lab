@@ -5,10 +5,10 @@ import clsx from "clsx";
 const alertStyles = cva("flex items-start gap-3 rounded-md border px-4 py-3.5 font-body text-sm", {
   variants: {
     variant: {
-      info: "border-info/25 bg-primary-light/50 text-text-primary",
-      success: "border-success/25 bg-success/10 text-text-primary",
-      warning: "border-warning/30 bg-warning/10 text-text-primary",
-      danger: "border-danger/25 bg-danger/10 text-text-primary",
+      info: "tint-info text-text-primary",
+      success: "tint-success text-text-primary",
+      warning: "tint-warning text-text-primary",
+      danger: "tint-danger text-text-primary",
     },
   },
   defaultVariants: { variant: "info" },
